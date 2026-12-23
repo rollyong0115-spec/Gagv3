@@ -688,16 +688,16 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Candy Cane Chase (GPS Path)", "Live-scans each rain and follows a visible PathfindingService waypoint route using smooth Humanoid movement.")
+addToggle("autoCandyCaneChase", "Candy Cane Chase (GPS Path)", "Scans falling and grounded canes; prioritizes nearest landed target and follows smooth GPS waypoints.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
 -- get a temporary boost, while the final approach slows down for pickup range.
-local CANDY_CANE_WALK_SPEED = 60
-local CANDY_CANE_URGENT_WALK_SPEED = 70
-local CANDY_CANE_APPROACH_WALK_SPEED = 28
+local CANDY_CANE_WALK_SPEED = 68
+local CANDY_CANE_URGENT_WALK_SPEED = 78
+local CANDY_CANE_APPROACH_WALK_SPEED = 24
 local CANDY_CANE_APPROACH_DISTANCE = 10
-local CANDY_CANE_URGENT_BUFFER_SECONDS = 1.5
+local CANDY_CANE_URGENT_BUFFER_SECONDS = 2.5
 -- Mirrored from the official CandyCaneChaseController proximity/timing checks.
 local CANDY_CANE_COLLECT_RADIUS = 6
 local CANDY_CANE_COLLECT_VERTICAL_TOLERANCE = 8
@@ -1786,8 +1786,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: nearest feasible cane first; PathfindingService GPS waypoints; 60 normal / 70 urgent / 28 approach; original RainData index retained; official pickup only",
-        "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
+        "Auto Walk route: nearest grounded cane first; PathfindingService GPS waypoints; 68 normal / 78 urgent / 24 approach; original RainData index retained; official pickup only",
+        "Pickup timing: opens near final fall; remains valid until Fall + Lifetime expires | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
         "Last Effect: " .. tostring(candyCaneData.lastEffect),
@@ -1996,11 +1996,12 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             end
         end
         if groundY == nil then return nil end
-        return Vector3.new(
+        local approachPosition = Vector3.new(
             x,
             groundY + humanoid.HipHeight + (root.Size.Y * 0.5) + 0.25,
             z
         )
+        return approachPosition, groundY
     end
 
     local function addLiveTarget(object, scannerInfo)
@@ -2028,10 +2029,16 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
 
         -- Auto Walk approaches the cane's ground point. Auto TP keeps its
         -- previous live-model position because includeRainData is not set.
-        local targetPosition = includeRainData
-            and getGroundApproachPosition(position.X, position.Z)
-            or position
-        targetPosition = targetPosition or position
+        local targetPosition = position
+        local groundY = nil
+        if includeRainData then
+            local approachPosition
+            approachPosition, groundY = getGroundApproachPosition(position.X, position.Z)
+            targetPosition = approachPosition or position
+        end
+        local heightAboveGround = groundY ~= nil
+            and (position.Y - groundY) or math.huge
+        local grounded = includeRainData == true and heightAboveGround <= 7.5
         local key = tostring(object)
         if seen[key] then return end
         seen[key] = true
@@ -2043,6 +2050,11 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                 or "Live FloatingCollectable visual",
             instance = object,
             live = true,
+            grounded = grounded,
+            stage = grounded and "GROUND" or "FALLING",
+            worldPosition = position,
+            groundY = groundY,
+            heightAboveGround = heightAboveGround,
             detectedAt = scannerInfo and scannerInfo.firstSeen or os.clock(),
         }
     end
@@ -2116,8 +2128,9 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if matchedDropAt then
                 target.collectOpensAt = matchedDropAt
                     + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION
-                target.collectClosesAt = matchedDropAt + fallTime
+                target.collectClosesAt = matchedDropAt + fallTime + lifetime
                 target.expiresAt = matchedDropAt + fallTime + lifetime
+                target.stage = target.grounded and "GROUND" or "FALLING"
             end
         end
     end
@@ -2173,8 +2186,10 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                             dropIndex = index,
                             collectOpensAt = dropAt
                                 + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION,
-                            collectClosesAt = dropAt + fallTime,
+                            collectClosesAt = dropAt + fallTime + lifetime,
                             expiresAt = dropAt + fallTime + lifetime,
+                            grounded = serverNow >= dropAt + fallTime,
+                            stage = serverNow >= dropAt + fallTime and "GROUND" or "FALLING",
                         }
                     end
                 end
@@ -2248,7 +2263,7 @@ local function moveCandyCaneCharacter(
         end
         local serverNow = workspace:GetServerTimeNow()
         if targetCollectClosesAt and serverNow > targetCollectClosesAt then
-            return false, "Official fall collection window passed"
+            return false, "Candy Cane lifetime expired"
         end
         if targetExpiresAt and serverNow > targetExpiresAt then
             return false, "Target visual expired"
@@ -2642,7 +2657,8 @@ local function startCandyCaneCollector()
 
             local serverNow = workspace:GetServerTimeNow()
             local function selectNextIndexedCandyCaneTarget(targetList, selectionTime)
-                local bestTarget, bestScore, bestRetryAt = nil, math.huge, nil
+                local bestGroundTarget, bestGroundScore = nil, math.huge
+                local bestOtherTarget, bestOtherScore = nil, math.huge
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
                 local earliestRetryAt = nil
                 local localNow = os.clock()
@@ -2661,9 +2677,9 @@ local function startCandyCaneCollector()
                             upcomingIndex = dropIndex
                         end
 
-                        local pastCollectionWindow = closeAt and selectionTime > closeAt
+                        local pastCollectionLifetime = closeAt and selectionTime > closeAt
                         local pastVisualLifetime = expiresAt and selectionTime > expiresAt
-                        if pastCollectionWindow or pastVisualLifetime then
+                        if pastCollectionLifetime or pastVisualLifetime then
                             if candyCaneRuntime.visitedTargets[target.key] ~= 99 then
                                 candyCaneRuntime.visitedTargets[target.key] = 99
                                 candyCaneRuntime.missedCollectionWindows += 1
@@ -2676,9 +2692,8 @@ local function startCandyCaneCollector()
                             local horizontalDistance = math.sqrt(dx * dx + dz * dz)
                             local verticalDistance = math.abs(target.position.Y - root.Position.Y)
 
-                            -- Estimate a practical walk arrival with a small path/turning
-                            -- allowance. Reject drops that cannot be reached before their
-                            -- server collection window closes.
+                            -- Lifetime, not FallTime, determines whether a landed cane
+                            -- is still available. Estimate arrival before that lifetime ends.
                             local travelSeconds = horizontalDistance <= CANDY_CANE_COLLECT_RADIUS
                                 and 0
                                 or (horizontalDistance
@@ -2695,9 +2710,6 @@ local function startCandyCaneCollector()
                                         earliestRetryAt = retryAt
                                     end
                                 else
-                                    -- Nearest reachable target wins. A small wait penalty
-                                    -- avoids travelling to a very early drop and camping
-                                    -- there while a nearer, sooner cane is available.
                                     local waitPenalty = openAt
                                         and math.max(0, openAt - arrivalAt) * 2.0 or 0
                                     local liveBonus = target.live == true and 1.5 or 0
@@ -2705,10 +2717,14 @@ local function startCandyCaneCollector()
                                         + verticalDistance * 0.12
                                         + waitPenalty
                                         - liveBonus
-                                    if score < bestScore then
-                                        bestScore = score
-                                        bestTarget = target
-                                        bestRetryAt = retryAt
+                                    if target.grounded == true then
+                                        if score < bestGroundScore then
+                                            bestGroundScore = score
+                                            bestGroundTarget = target
+                                        end
+                                    elseif score < bestOtherScore then
+                                        bestOtherScore = score
+                                        bestOtherTarget = target
                                     end
                                 end
                             end
@@ -2716,8 +2732,13 @@ local function startCandyCaneCollector()
                     end
                 end
 
-                if bestTarget then
-                    return bestTarget, upcomingOpenAt, upcomingIndex, nil, nil
+                -- Work through landed canes first; fall back to a live/future drop
+                -- only when no grounded target is currently reachable.
+                if bestGroundTarget then
+                    return bestGroundTarget, upcomingOpenAt, upcomingIndex, nil, nil
+                end
+                if bestOtherTarget then
+                    return bestOtherTarget, upcomingOpenAt, upcomingIndex, nil, nil
                 end
                 return nil, upcomingOpenAt, upcomingIndex, earliestRetryAt, nil
             end
@@ -2752,7 +2773,11 @@ local function startCandyCaneCollector()
                 end
 
                 -- Drop indices identify the server pickup; they do not dictate
-                -- the player's travel order. Compare expiry and practical arrival below.
+                -- the player's travel order. Grounded targets take priority over a
+                -- falling target because they are already stationary and collectible.
+                if refreshedBest.grounded == true and currentFresh.grounded ~= true then
+                    return true, "Grounded cane found; switching from falling target."
+                end
 
                 local currentDistance = (root.Position - currentFresh.position).Magnitude
                 local newDistance = (root.Position - refreshedBest.position).Magnitude
@@ -2879,6 +2904,7 @@ local function startCandyCaneCollector()
                 candyCaneRuntime.currentTarget = nextTarget.name
                     .. " @ " .. nextTarget.key
                     .. (nextTarget.dropIndex and (" | INDEX " .. tostring(nextTarget.dropIndex)) or "")
+                    .. (nextTarget.grounded == true and " | GROUNDED" or " | FALLING/PREDICTED")
                     .. (rushForExpiry and " | URGENT" or "")
                 candyCaneRuntime.lastNavigationTarget = nextTarget.name
                     .. (nextTarget.dropIndex and (" #"..tostring(nextTarget.dropIndex)) or "")
@@ -2945,13 +2971,14 @@ local function startCandyCaneCollector()
                     local waitUntilOpen = collectOpensAt
                         and math.max(0, collectOpensAt - serverNow) or 0
                     local collectClosesAt = tonumber(nextTarget.collectClosesAt)
-                    local waitSeconds
+                    -- The cane remains a valid target through its lifetime, but we
+                    -- only wait briefly for the official controller's server update.
+                    -- Never park on one cane for its entire 120-second lifetime.
+                    local waitSeconds = waitUntilOpen
+                        + CANDY_CANE_COLLECTION_CONFIRM_SECONDS
                     if collectClosesAt then
-                        -- Stay in the pickup radius through the actual final-fall
-                        -- window, not for the full 120-second visual lifetime.
-                        waitSeconds = math.max(0, collectClosesAt - serverNow) + 0.12
-                    else
-                        waitSeconds = waitUntilOpen + CANDY_CANE_COLLECTION_CONFIRM_SECONDS
+                        waitSeconds = math.min(waitSeconds,
+                            math.max(0, collectClosesAt - serverNow))
                     end
                     if expiresAt then
                         waitSeconds = math.min(waitSeconds,
