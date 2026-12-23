@@ -688,7 +688,7 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and directly repositions to the nearest detected cane; continues until no targets remain.")
+addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and directly pursues RainData indices in order, 1 through the actual drop count.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -1767,7 +1767,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: live scanner; direct character reposition; nearest live cane first; official pickup range verified",
+        "Auto Walk route: RainData indices 1..N in order; live model position used per index; direct reposition; official pickup range verified",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -2583,7 +2583,7 @@ local function startCandyCaneCollector()
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic =
-        "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | official proximity checked; WalkSpeed preserved."
+        "LIVE SCANNER + DIRECT PURSUIT ACTIVE | RainData index order 1..N | official proximity checked; WalkSpeed preserved."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2607,90 +2607,71 @@ local function startCandyCaneCollector()
             candyCaneRuntime.targetsTotal = #targets
 
             local serverNow = workspace:GetServerTimeNow()
-            local function selectBestCandyCaneTarget(targetList, selectionTime)
-                local nearestLiveTarget, nearestLiveDistance = nil, math.huge
-                local bestTarget, bestReadyAt, bestDistance = nil, math.huge, math.huge
-                local urgentTarget, urgentSlack, urgentDistance = nil, math.huge, math.huge
-                local leastImpossibleTarget, leastImpossibleSlack = nil, -math.huge
+            local function selectNextIndexedCandyCaneTarget(targetList, selectionTime)
+                local nextIndexedTarget, nextDropIndex = nil, math.huge
+                local nextIndexedRetryAt = 0
+                local nearestUnindexedLive, nearestUnindexedDistance = nil, math.huge
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
-                local earliestRetryAt = nil
                 local localNow = os.clock()
-                local moveSpeed = math.max(CANDY_CANE_WALK_SPEED, 8)
 
                 for _, target in ipairs(targetList) do
                     local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
                     if attempts < 99 and target.instance and target.instance.Parent then
+                        local dropIndex = tonumber(target.dropIndex)
                         local retryAt = tonumber(candyCaneRuntime.retryAfter[target.key]) or 0
+                        local collectOpensAt = tonumber(target.collectOpensAt)
+                        local expiresAt = tonumber(target.expiresAt)
 
-                        -- A failed/unconfirmed target gets a short cooldown.
-                        -- Other live models stay eligible during that time.
-                        if retryAt > localNow then
-                            if not earliestRetryAt or retryAt < earliestRetryAt then
-                                earliestRetryAt = retryAt
-                            end
-                        else
-                            local distance = (root.Position - target.position).Magnitude
-                            local dropIndex = tonumber(target.dropIndex)
-                            local collectOpensAt = tonumber(target.collectOpensAt)
-                            local expiresAt = tonumber(target.expiresAt)
+                        if dropIndex and collectOpensAt
+                            and selectionTime < collectOpensAt
+                            and collectOpensAt < upcomingOpenAt then
+                            upcomingOpenAt = collectOpensAt
+                            upcomingIndex = dropIndex
+                        end
 
-                            if dropIndex and collectOpensAt
-                                and selectionTime < collectOpensAt
-                                and collectOpensAt < upcomingOpenAt then
-                                upcomingOpenAt = collectOpensAt
-                                upcomingIndex = dropIndex
-                            end
-
-                            if not expiresAt or selectionTime < expiresAt then
-                                -- Live replicated models are authoritative targets:
-                                -- always choose the nearest available live cane first.
-                                -- Timed RainData predictions are used only when no
-                                -- live model is currently available.
-                                if target.live == true then
-                                    if distance < nearestLiveDistance then
-                                        nearestLiveDistance = distance
-                                        nearestLiveTarget = target
-                                    end
-                                else
-                                    local travelEstimate = distance / moveSpeed * 1.65 + 1.5
-                                    local estimatedReadyAt = math.max(
-                                        selectionTime + travelEstimate,
-                                        collectOpensAt or selectionTime
-                                    )
-                                    local timeRemaining = expiresAt
-                                        and (expiresAt - selectionTime) or math.huge
-                                    local slack = timeRemaining - travelEstimate
-                                    local expiryIsUrgent = expiresAt
-                                        and timeRemaining <= travelEstimate
-                                            + CANDY_CANE_URGENT_BUFFER_SECONDS
-
-                                    if expiryIsUrgent then
-                                        if slack >= 0 then
-                                            if slack < urgentSlack
-                                                or (slack == urgentSlack and distance < urgentDistance) then
-                                                urgentSlack = slack
-                                                urgentDistance = distance
-                                                urgentTarget = target
-                                            end
-                                        elseif slack > leastImpossibleSlack then
-                                            leastImpossibleSlack = slack
-                                            leastImpossibleTarget = target
-                                        end
-                                    elseif not urgentTarget
-                                        and (estimatedReadyAt < bestReadyAt
-                                            or (estimatedReadyAt == bestReadyAt and distance < bestDistance)) then
-                                        bestReadyAt = estimatedReadyAt
-                                        bestDistance = distance
-                                        bestTarget = target
-                                    end
+                        if not expiresAt or selectionTime < expiresAt then
+                            if dropIndex then
+                                -- The official controller processes RainData indices
+                                -- sequentially. Match that order so proximity is
+                                -- supplied for the index the controller is handling.
+                                if dropIndex < nextDropIndex then
+                                    nextDropIndex = dropIndex
+                                    nextIndexedTarget = target
+                                    nextIndexedRetryAt = retryAt
+                                elseif dropIndex == nextDropIndex
+                                    and target.live == true
+                                    and nextIndexedTarget
+                                    and nextIndexedTarget.live ~= true then
+                                    -- Prefer the live position over its prediction
+                                    -- while preserving the same official index.
+                                    nextIndexedTarget = target
+                                    nextIndexedRetryAt = retryAt
+                                end
+                            elseif target.live == true then
+                                -- An unmatched visual has no safe official index.
+                                -- It is only a fallback if no indexed drop remains.
+                                local distance = (root.Position - target.position).Magnitude
+                                if distance < nearestUnindexedDistance then
+                                    nearestUnindexedDistance = distance
+                                    nearestUnindexedLive = target
                                 end
                             end
                         end
                     end
                 end
 
-                return nearestLiveTarget or urgentTarget or bestTarget or leastImpossibleTarget,
-                    upcomingOpenAt, upcomingIndex, earliestRetryAt
+                if nextIndexedTarget then
+                    if nextIndexedRetryAt > localNow then
+                        -- Hold the current index during cooldown. Do not move to
+                        -- later indices while the official controller may still
+                        -- be waiting for this earlier drop.
+                        return nil, upcomingOpenAt, upcomingIndex,
+                            nextIndexedRetryAt, nextDropIndex
+                    end
+                    return nextIndexedTarget, upcomingOpenAt, upcomingIndex, nil, nil
+                end
+
+                return nearestUnindexedLive, upcomingOpenAt, upcomingIndex, nil, nil
             end
             -- Recheck during movement; throttling keeps scans light on mobile.
             local lastRetargetScanAt = 0
@@ -2706,7 +2687,7 @@ local function startCandyCaneCollector()
                     latestFolder, latestModel, character, humanoid, root, true
                 )
                 local scanServerTime = workspace:GetServerTimeNow()
-                local refreshedBest = selectBestCandyCaneTarget(refreshedTargets, scanServerTime)
+                local refreshedBest = selectNextIndexedCandyCaneTarget(refreshedTargets, scanServerTime)
                 if not refreshedBest or refreshedBest.key == currentTarget.key then
                     return false
                 end
@@ -2833,8 +2814,8 @@ local function startCandyCaneCollector()
                 return false
             end
 
-            local nextTarget, upcomingOpenAt, upcomingIndex, nextRetryAt =
-                selectBestCandyCaneTarget(targets, serverNow)
+            local nextTarget, upcomingOpenAt, upcomingIndex, nextRetryAt, blockedIndex =
+                selectNextIndexedCandyCaneTarget(targets, serverNow)
 
             if nextTarget then
                 local targetDistance = (root.Position - nextTarget.position).Magnitude
@@ -3034,11 +3015,18 @@ local function startCandyCaneCollector()
                         "Next RainData drop opens in %.1fs | waiting for a collectible target.",
                         waitFor
                     )
+                elseif blockedIndex then
+                    local retryWait = math.max(0, nextRetryAt - os.clock())
+                    candyCaneRuntime.currentTarget = "Waiting for RainData index #" .. tostring(blockedIndex)
+                    candyCaneRuntime.diagnostic = string.format(
+                        "Sequential collection paused at index #%d | retry in %.1fs; later indices held.",
+                        blockedIndex, retryWait
+                    )
                 elseif nextRetryAt then
                     local retryWait = math.max(0, nextRetryAt - os.clock())
-                    candyCaneRuntime.currentTarget = "Rotating to other targets"
+                    candyCaneRuntime.currentTarget = "Waiting for indexed retry"
                     candyCaneRuntime.diagnostic = string.format(
-                        "Recent targets are cooling down after an attempt | next retry in %.1fs.",
+                        "Current RainData index is cooling down | retry in %.1fs.",
                         retryWait
                     )
                 else
