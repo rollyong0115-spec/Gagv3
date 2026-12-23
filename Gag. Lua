@@ -1759,9 +1759,9 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Removed: " .. tostring(candyCaneRuntime.liveScannerRemoved),
         "Live scanner queue: " .. tostring(candyCaneRuntime.liveScannerQueued)
             .. " | Last detection: " .. tostring(candyCaneRuntime.liveScannerLastSeen),
-        "Direct pursuit: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
+        "Direct pursuit in official range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
             .. "/" .. tostring(candyCaneRuntime.directPursuitAttempts)
-            .. " succeeded | " .. tostring(candyCaneRuntime.directPursuitFailures) .. " failed",
+            .. " | failed: " .. tostring(candyCaneRuntime.directPursuitFailures),
         "Movement status: " .. tostring(candyCaneRuntime.diagnostic),
         "Adaptive speed mode: " .. tostring(candyCaneRuntime.speedMode)
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
@@ -2569,9 +2569,8 @@ local function startCandyCaneCollector()
     candyCaneRuntime.collectionRainId = rainId
     candyCaneRuntime.activeHumanoid = humanoid
     candyCaneRuntime.activeRoot = root
-    local speedApplied = applyCandyCaneWalkSpeed(
-        humanoid, CANDY_CANE_WALK_SPEED, "NORMAL"
-    )
+    -- Direct pursuit does not need to alter Humanoid.WalkSpeed.
+    restoreCandyCaneWalkSpeed()
     candyCaneRuntime.targetsReached = 0
     candyCaneRuntime.targetsSkipped = 0
     candyCaneRuntime.targetsTotal = 0
@@ -2583,9 +2582,8 @@ local function startCandyCaneCollector()
     candyCaneRuntime.urgentSpeedActivations = 0
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
-    candyCaneRuntime.diagnostic = speedApplied
-        and "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | official proximity checked."
-        or "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | current speed not required for reposition."
+    candyCaneRuntime.diagnostic =
+        "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | official proximity checked; WalkSpeed preserved."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2869,8 +2867,9 @@ local function startCandyCaneCollector()
                     )
                 end)
                 if not directCallOK then
+                    local directError = reached
                     reached = false
-                    reason = "Direct pursuit error: " .. tostring(reached)
+                    reason = "Direct pursuit error: " .. tostring(directError)
                 end
                 if reached then
                     candyCaneRuntime.directPursuitSuccesses += 1
@@ -3027,7 +3026,7 @@ local function startCandyCaneCollector()
             else
                 -- Do not leave the last urgent speed active when all current
                 -- targets have expired or the worker is waiting for a new spawn.
-                applyCandyCaneWalkSpeed(humanoid, CANDY_CANE_WALK_SPEED, "NORMAL")
+                restoreCandyCaneWalkSpeed()
                 if upcomingIndex and upcomingOpenAt < math.huge then
                     local waitFor = math.max(0, upcomingOpenAt - workspace:GetServerTimeNow())
                     candyCaneRuntime.currentTarget = "Waiting for drop #" .. tostring(upcomingIndex)
@@ -3058,7 +3057,7 @@ local function startCandyCaneCollector()
             candyCaneRuntime.activeHumanoid = nil
             candyCaneRuntime.activeRoot = nil
             candyCaneRuntime.currentTarget = "Route stopped"
-            candyCaneRuntime.diagnostic = "Walking stopped | confirmed "
+            candyCaneRuntime.diagnostic = "Direct chase stopped | server-confirmed "
                 .. tostring(candyCaneRuntime.targetsReached)
                 .. " | skipped " .. tostring(candyCaneRuntime.targetsSkipped)
             updateCandyCaneChaseStatus()
