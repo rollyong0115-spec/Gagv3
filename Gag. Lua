@@ -693,10 +693,10 @@ addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live c
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
 -- get a temporary boost, while the final approach slows down for pickup range.
-local CANDY_CANE_WALK_SPEED = 40
-local CANDY_CANE_URGENT_WALK_SPEED = 48
-local CANDY_CANE_APPROACH_WALK_SPEED = 24
-local CANDY_CANE_APPROACH_DISTANCE = 12
+local CANDY_CANE_WALK_SPEED = 60
+local CANDY_CANE_URGENT_WALK_SPEED = 70
+local CANDY_CANE_APPROACH_WALK_SPEED = 28
+local CANDY_CANE_APPROACH_DISTANCE = 10
 local CANDY_CANE_URGENT_BUFFER_SECONDS = 1.5
 -- Mirrored from the official CandyCaneChaseController proximity/timing checks.
 local CANDY_CANE_COLLECT_RADIUS = 6
@@ -778,6 +778,11 @@ local candyCaneRuntime = {
     directPursuitAttempts = 0,
     directPursuitSuccesses = 0,
     directPursuitFailures = 0,
+    lastNavigationFailure = "None",
+    lastNavigationStatus = "Idle",
+    lastNavigationTarget = "None",
+    lastNavigationWaypoint = "None",
+    lastNavigationPathStatus = "Not computed",
     missedCollectionWindows = 0,
     lastMissedDropIndex = nil,
     collectionBaseline = 0,
@@ -1768,6 +1773,11 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Pathfinding walk reached pickup range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
             .. "/" .. tostring(candyCaneRuntime.directPursuitAttempts)
             .. " | navigation failures: " .. tostring(candyCaneRuntime.directPursuitFailures),
+        "Last navigation: " .. tostring(candyCaneRuntime.lastNavigationStatus)
+            .. " | " .. tostring(candyCaneRuntime.lastNavigationTarget)
+            .. " | " .. tostring(candyCaneRuntime.lastNavigationWaypoint)
+            .. " | Path: " .. tostring(candyCaneRuntime.lastNavigationPathStatus),
+        "Last navigation failure: " .. tostring(candyCaneRuntime.lastNavigationFailure),
         "Missed fall windows: " .. tostring(candyCaneRuntime.missedCollectionWindows)
             .. " | Last missed index: " .. tostring(candyCaneRuntime.lastMissedDropIndex or "None"),
         "RainCollected baseline: " .. tostring(candyCaneRuntime.collectionBaseline or 0),
@@ -1776,7 +1786,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: chronological RainData indices; PathfindingService GPS waypoints; smooth Humanoid MoveTo; stale fall windows skipped; official pickup only",
+        "Auto Walk route: nearest feasible cane first; PathfindingService GPS waypoints; 60 normal / 70 urgent / 28 approach; original RainData index retained; official pickup only",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -1847,9 +1857,9 @@ local function applyCandyCaneWalkSpeed(humanoid, requestedSpeed, mode)
     end)
     if ok then
         if mode ~= previousMode then
-            if mode == "URGENT RUSH" then
+            if mode == "URGENT RUSH" or mode == "GPS URGENT" then
                 candyCaneRuntime.urgentSpeedActivations += 1
-            elseif mode == "APPROACH" then
+            elseif mode == "APPROACH" or mode == "GPS APPROACH" then
                 candyCaneRuntime.approachSpeedTransitions += 1
             end
         end
@@ -2221,6 +2231,14 @@ local function moveCandyCaneCharacter(
         pcall(function() humanoid:MoveTo(root.Position) end)
         clearCandyCaneRouteVisuals()
         restoreCandyCaneWalkSpeed()
+        if success then
+            candyCaneRuntime.lastNavigationStatus = "Reached pickup proximity"
+        elseif wasRetargeted ~= true then
+            candyCaneRuntime.lastNavigationStatus = "Failed"
+            candyCaneRuntime.lastNavigationFailure = tostring(message or "Unknown navigation failure")
+        else
+            candyCaneRuntime.lastNavigationStatus = "Retargeted"
+        end
         return success, message, wasRetargeted == true
     end
     local function checkTargetValidity()
@@ -2269,6 +2287,7 @@ local function moveCandyCaneCharacter(
 
     if insidePickupRange() then return finish(true, "Already inside official pickup proximity") end
 
+    candyCaneRuntime.lastNavigationStatus = "Computing route"
     local lastReason = "No navigable route"
     local maxReplans = 3
     for planAttempt = 1, maxReplans do
@@ -2280,21 +2299,26 @@ local function moveCandyCaneCharacter(
         local path
         local pathOK, pathError = pcall(function()
             path = game:GetService("PathfindingService"):CreatePath({
-                AgentRadius = 2,
+                AgentRadius = 1.6,
                 AgentHeight = 5,
                 AgentCanJump = true,
                 AgentCanClimb = true,
-                WaypointSpacing = 6,
+                WaypointSpacing = 4,
             })
             path:ComputeAsync(root.Position, targetPosition)
         end)
 
         if not pathOK or not path or path.Status ~= Enum.PathStatus.Success then
+            candyCaneRuntime.lastNavigationPathStatus =
+                path and tostring(path.Status) or "Path computation threw an error"
             lastReason = "Path computation failed"
                 .. (pathError and (": " .. tostring(pathError)) or "")
+                .. " | " .. tostring(candyCaneRuntime.lastNavigationPathStatus)
             if planAttempt < maxReplans then task.wait(0.12) end
         else
             local waypoints = path:GetWaypoints()
+            candyCaneRuntime.lastNavigationPathStatus =
+                tostring(path.Status) .. " | " .. tostring(#waypoints) .. " waypoints"
             if #waypoints < 2 then
                 if insidePickupRange() then return finish(true, "Reached official pickup proximity") end
                 lastReason = "Path returned no usable waypoints"
@@ -2327,18 +2351,27 @@ local function moveCandyCaneCharacter(
                         pcall(function() humanoid.Jump = true end)
                     end
                     refreshSpeed()
-                    drawCandyCaneRouteVisuals(root.Position, waypoints, waypointIndex)
-                    pcall(function() humanoid:MoveTo(destination) end)
-
                     local distanceToWaypoint = (root.Position - destination).Magnitude
                     local currentSpeed = math.max(tonumber(humanoid.WalkSpeed) or CANDY_CANE_WALK_SPEED, 8)
                     local waypointDeadline = os.clock()
-                        + math.clamp(distanceToWaypoint / currentSpeed * 2.0 + 0.9, 1.2, 4.5)
+                        + math.clamp(distanceToWaypoint / currentSpeed * 2.5 + 2.2, 3.0, 8.0)
                     local lastProgressPosition = root.Position
                     local lastProgressAt = os.clock()
                     local reachedWaypoint = false
+                    local moveFinished = false
+                    local moveReached = false
+                    local moveConnection
+                    pcall(function()
+                        moveConnection = humanoid.MoveToFinished:Connect(function(reached)
+                            moveFinished = true
+                            moveReached = reached == true
+                        end)
+                    end)
+                    candyCaneRuntime.lastNavigationWaypoint =
+                        tostring(waypointIndex) .. "/" .. tostring(#waypoints)
+                    pcall(function() humanoid:MoveTo(destination) end)
 
-                    while os.clock() < waypointDeadline do
+                    while os.clock() < waypointDeadline and not moveFinished do
                         valid, invalidReason = checkTargetValidity()
                         if not valid then
                             if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
@@ -2367,12 +2400,21 @@ local function moveCandyCaneCharacter(
                         if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
                             lastProgressPosition = root.Position
                             lastProgressAt = now
-                        elseif now - lastProgressAt >= 1.0 then
-                            lastReason = "No progress near waypoint " .. tostring(waypointIndex)
-                            replanNeeded = true
-                            break
+                        elseif now - lastProgressAt >= 2.0 then
+                            -- Reissue the same waypoint once before abandoning the route.
+                            if not reachedWaypoint then
+                                pcall(function() humanoid:MoveTo(destination) end)
+                                lastProgressAt = now
+                                lastProgressPosition = root.Position
+                            end
                         end
-                        task.wait(0.08)
+                        task.wait(0.05)
+                    end
+                    if moveConnection then
+                        pcall(function() moveConnection:Disconnect() end)
+                    end
+                    if moveFinished and moveReached then
+                        reachedWaypoint = true
                     end
 
                     if not reachedWaypoint then
@@ -2403,7 +2445,7 @@ local function moveCandyCaneCharacter(
     refreshSpeed()
     drawCandyCaneRouteVisuals(root.Position, {{Position = targetPosition}}, 1)
     pcall(function() humanoid:MoveTo(targetPosition) end)
-    local fallbackDeadline = os.clock() + 1.2
+    local fallbackDeadline = os.clock() + 2.5
     while os.clock() < fallbackDeadline do
         valid, invalidReason = checkTargetValidity()
         if not valid then return finish(false, invalidReason) end
@@ -2562,7 +2604,7 @@ local function startCandyCaneCollector()
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic =
-        "LIVE SCANNER + GPS PATHFINDING ACTIVE | chronological index order | Humanoid waypoint movement; no physics impulse or teleport in Auto Walk."
+        "LIVE SCANNER + NEAREST-FIRST GPS PATHFINDING ACTIVE | Humanoid waypoint movement; original RainData indices preserved; no physics impulse or teleport in Auto Walk."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2587,11 +2629,9 @@ local function startCandyCaneCollector()
 
             local serverNow = workspace:GetServerTimeNow()
             local function selectNextIndexedCandyCaneTarget(targetList, selectionTime)
-                local nextIndexedTarget, nextDropIndex = nil, math.huge
-                local nextIndexedRetryAt = 0
-                local nextIndexedCloseAt = nil
-                local nearestUnindexedLive, nearestUnindexedDistance = nil, math.huge
+                local bestTarget, bestScore, bestRetryAt = nil, math.huge, nil
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
+                local earliestRetryAt = nil
                 local localNow = os.clock()
 
                 for _, target in ipairs(targetList) do
@@ -2599,64 +2639,72 @@ local function startCandyCaneCollector()
                     if attempts < 99 and target.instance and target.instance.Parent then
                         local dropIndex = tonumber(target.dropIndex)
                         local retryAt = tonumber(candyCaneRuntime.retryAfter[target.key]) or 0
-                        local collectOpensAt = tonumber(target.collectOpensAt)
-                        local collectClosesAt = tonumber(target.collectClosesAt)
+                        local openAt = tonumber(target.collectOpensAt)
+                        local closeAt = tonumber(target.collectClosesAt)
                         local expiresAt = tonumber(target.expiresAt)
 
-                        if dropIndex and collectOpensAt
-                            and selectionTime < collectOpensAt
-                            and collectOpensAt < upcomingOpenAt then
-                            upcomingOpenAt = collectOpensAt
+                        if openAt and selectionTime < openAt and openAt < upcomingOpenAt then
+                            upcomingOpenAt = openAt
                             upcomingIndex = dropIndex
                         end
 
-                        local pastCollectionWindow = collectClosesAt
-                            and selectionTime > collectClosesAt
+                        local pastCollectionWindow = closeAt and selectionTime > closeAt
                         local pastVisualLifetime = expiresAt and selectionTime > expiresAt
-
                         if pastCollectionWindow or pastVisualLifetime then
-                            -- A visual can remain for 120 seconds after its fall,
-                            -- but that does not mean its timed collection window
-                            -- is still open. Mark missed indices once and advance.
                             if candyCaneRuntime.visitedTargets[target.key] ~= 99 then
                                 candyCaneRuntime.visitedTargets[target.key] = 99
                                 candyCaneRuntime.missedCollectionWindows += 1
                                 candyCaneRuntime.lastMissedDropIndex = dropIndex
                                 candyCaneRuntime.targetsSkipped += 1
                             end
-                        elseif dropIndex then
-                            if dropIndex < nextDropIndex then
-                                nextDropIndex = dropIndex
-                                nextIndexedTarget = target
-                                nextIndexedRetryAt = retryAt
-                                nextIndexedCloseAt = collectClosesAt
-                            elseif dropIndex == nextDropIndex
-                                and target.live == true
-                                and nextIndexedTarget
-                                and nextIndexedTarget.live ~= true then
-                                nextIndexedTarget = target
-                                nextIndexedRetryAt = retryAt
-                                nextIndexedCloseAt = collectClosesAt
-                            end
-                        elseif target.live == true then
-                            local distance = (root.Position - target.position).Magnitude
-                            if distance < nearestUnindexedDistance then
-                                nearestUnindexedDistance = distance
-                                nearestUnindexedLive = target
+                        else
+                            local dx = target.position.X - root.Position.X
+                            local dz = target.position.Z - root.Position.Z
+                            local horizontalDistance = math.sqrt(dx * dx + dz * dz)
+                            local verticalDistance = math.abs(target.position.Y - root.Position.Y)
+
+                            -- Estimate a practical walk arrival with a small path/turning
+                            -- allowance. Reject drops that cannot be reached before their
+                            -- server collection window closes.
+                            local travelSeconds = horizontalDistance
+                                / math.max(CANDY_CANE_URGENT_WALK_SPEED, 8) * 1.35 + 0.55
+                            local arrivalAt = selectionTime + travelSeconds
+                            local canReachWindow = not closeAt
+                                or arrivalAt <= closeAt - 0.08
+                            local notTooEarly = not openAt
+                                or openAt <= arrivalAt + 4.0
+
+                            if canReachWindow and notTooEarly then
+                                if retryAt > localNow then
+                                    if not earliestRetryAt or retryAt < earliestRetryAt then
+                                        earliestRetryAt = retryAt
+                                    end
+                                else
+                                    -- Nearest reachable target wins. A small wait penalty
+                                    -- avoids travelling to a very early drop and camping
+                                    -- there while a nearer, sooner cane is available.
+                                    local waitPenalty = openAt
+                                        and math.max(0, openAt - arrivalAt) * 2.0 or 0
+                                    local liveBonus = target.live == true and 1.5 or 0
+                                    local score = horizontalDistance
+                                        + verticalDistance * 0.12
+                                        + waitPenalty
+                                        - liveBonus
+                                    if score < bestScore then
+                                        bestScore = score
+                                        bestTarget = target
+                                        bestRetryAt = retryAt
+                                    end
+                                end
                             end
                         end
                     end
                 end
 
-                if nextIndexedTarget then
-                    if nextIndexedRetryAt > localNow then
-                        return nil, upcomingOpenAt, upcomingIndex,
-                            nextIndexedRetryAt, nextDropIndex
-                    end
-                    return nextIndexedTarget, upcomingOpenAt, upcomingIndex, nil, nil
+                if bestTarget then
+                    return bestTarget, upcomingOpenAt, upcomingIndex, nil, nil
                 end
-
-                return nearestUnindexedLive, upcomingOpenAt, upcomingIndex, nil, nil
+                return nil, upcomingOpenAt, upcomingIndex, earliestRetryAt, nil
             end
             -- Recheck during movement; throttling keeps scans light on mobile.
             local lastRetargetScanAt = 0
@@ -2817,10 +2865,14 @@ local function startCandyCaneCollector()
                     .. " @ " .. nextTarget.key
                     .. (nextTarget.dropIndex and (" | INDEX " .. tostring(nextTarget.dropIndex)) or "")
                     .. (rushForExpiry and " | URGENT" or "")
+                candyCaneRuntime.lastNavigationTarget = nextTarget.name
+                    .. (nextTarget.dropIndex and (" #"..tostring(nextTarget.dropIndex)) or "")
+                candyCaneRuntime.lastNavigationStatus = "Route requested"
+                candyCaneRuntime.lastNavigationWaypoint = "Waiting for path"
                 candyCaneRuntime.diagnostic = tostring(nextTarget.source)
                     .. (rushForExpiry
-                        and " | expiry-critical target; 48 WalkSpeed path rush enabled."
-                        or " | normal GPS route; 40 WalkSpeed.")
+                        and " | nearest feasible target; 70 WalkSpeed urgent route."
+                        or " | nearest feasible target; 60 WalkSpeed normal route.")
                     .. " | awaiting server collection confirmation."
                 updateCandyCaneChaseStatus()
 
@@ -2840,15 +2892,16 @@ local function startCandyCaneCollector()
                 if not directCallOK then
                     local directError = reached
                     reached = false
-                    reason = "Physical force movement error: " .. tostring(directError)
+                    reason = "Pathfinding movement error: " .. tostring(directError)
                     retargeted = false
                 end
+                retargeted = retargeted == true
                 if reached then
                     candyCaneRuntime.directPursuitSuccesses += 1
-                else
+                elseif not retargeted then
                     candyCaneRuntime.directPursuitFailures += 1
+                    candyCaneRuntime.lastNavigationFailure = tostring(reason or "Unknown path failure")
                 end
-                retargeted = retargeted == true
                 if generation ~= candyCaneRuntime.movementGeneration then break end
 
                 if retargeted then
@@ -3018,20 +3071,20 @@ local function startCandyCaneCollector()
                     local retryWait = math.max(0, nextRetryAt - os.clock())
                     candyCaneRuntime.currentTarget = "Waiting for RainData index #" .. tostring(blockedIndex)
                     candyCaneRuntime.diagnostic = string.format(
-                        "Sequential collection paused at index #%d | retry in %.1fs; later indices held.",
+                        "Nearest reachable target retry cooldown | retry in %.1fs.",
                         blockedIndex, retryWait
                     )
                 elseif nextRetryAt then
                     local retryWait = math.max(0, nextRetryAt - os.clock())
                     candyCaneRuntime.currentTarget = "Waiting for indexed retry"
                     candyCaneRuntime.diagnostic = string.format(
-                        "Current RainData index is cooling down | retry in %.1fs.",
+                        "Nearest target is cooling down | retry in %.1fs.",
                         retryWait
                     )
                 else
                     candyCaneRuntime.currentTarget = "Waiting for next random spawn"
                     candyCaneRuntime.diagnostic =
-                        "No unvisited, unexpired collectible target detected; live spawn watcher remains active."
+                        "No currently reachable collection window; nearest-live watcher remains active."
                 end
                 updateCandyCaneChaseStatus()
                 task.wait(0.2)
