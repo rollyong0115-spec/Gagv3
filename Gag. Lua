@@ -1751,6 +1751,9 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Cleanup Seconds Remaining: " .. tostring(candyCaneData.cleanupDeadline
             and math.max(0, math.ceil(candyCaneData.cleanupDeadline - os.clock())) or 0),
         "Rain ID: " .. tostring(candyCaneData.rainId),
+        "RainData start lag: " .. (tonumber(candyCaneData.rainDataStart)
+            and string.format("%.1fs", math.max(0, workspace:GetServerTimeNow() - candyCaneData.rainDataStart))
+            or "Unknown"),
         "Candy Canes: " .. tostring(candyCaneData.candyCanes),
         "Rain Collected: " .. tostring(candyCaneData.rainCollected),
         "Rewards Claimed: " .. tostring(candyCaneData.rewardsClaimed),
