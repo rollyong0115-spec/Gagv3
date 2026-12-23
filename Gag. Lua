@@ -688,7 +688,7 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Chooses the nearest practical target; preserves each official RainData index; backs off failed targets.")
+addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Live-scans each rain; goes to the nearest detected cane first; uses RainData predictions only as fallback.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -1710,6 +1710,11 @@ connect(candyCaneScanButton.MouseButton1Click, function()
 end)
 
 connect(candyCaneCopyButton.MouseButton1Click, function()
+    local liveQueueNow = 0
+    for object in pairs(candyCaneLiveCandidates) do
+        if object and object.Parent then liveQueueNow += 1 end
+    end
+    candyCaneRuntime.liveScannerQueued = liveQueueNow
     local lines = {
         "========== CANDY CANE CHASE REPORT ==========",
         "Time: " .. os.date("%Y-%m-%d %H:%M:%S"),
@@ -1988,7 +1993,14 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             end
         end
     end
-    candyCaneRuntime.liveScannerQueued = liveQueueCount
+    local refreshedQueueCount = 0
+    for object in pairs(candyCaneLiveCandidates) do
+        if object and object.Parent and visualsFolder
+            and object:IsDescendantOf(visualsFolder) then
+            refreshedQueueCount += 1
+        end
+    end
+    candyCaneRuntime.liveScannerQueued = refreshedQueueCount
 
     -- Match each live visual to its RainData entry when possible. This lets
     -- live models and numbered predictions share one stable rain/index key.
@@ -2483,10 +2495,10 @@ local function startCandyCaneCollector()
     candyCaneRuntime.retryAfter = {}
     candyCaneRuntime.urgentSpeedActivations = 0
     candyCaneRuntime.approachSpeedTransitions = 0
-    candyCaneRuntime.currentTarget = "Watching for random cane spawns"
+    candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic = speedApplied
-        and "Adaptive speed active | 100 normal / 135 urgent / 90 final approach; pre-positioning enabled."
-        or "WalkSpeed unavailable | shortest-route collection at current speed."
+        and "LIVE SCANNER ACTIVE | nearest detected cane first | 100 normal / 135 urgent; RainData fallback only."
+        or "LIVE SCANNER ACTIVE | nearest detected cane first | current WalkSpeed; RainData fallback only."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
