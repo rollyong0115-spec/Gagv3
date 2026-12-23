@@ -719,6 +719,10 @@ local candyCaneData = {
     lastEffect = "Waiting for Effect event",
     lastNotification = "None",
     lastWorldScan = "Not scanned",
+    lastWorldLiveUpdate = "Not updated",
+    worldLiveCandidateCount = 0,
+    worldScanAutoRainId = nil,
+    worldReportBase = nil,
     dataStreamPackets = 0,
     candyDataUpdates = 0,
     lastDataStreamAction = "None",
@@ -747,7 +751,7 @@ local candyCaneData = {
     rainDataLifetime = 45,
 }
 local candyCaneStatus = hint("CANDY CANE CHASE | Monitor OFF | Waiting for event data.", 86)
-local candyCaneWorldStatus = hint("WORLD SCAN | Not scanned. Scan during a Candy Cane rain.", 34)
+local candyCaneWorldStatus = hint("WORLD SCAN | ARMED | Automatic scan starts when Candy Cane rain begins.", 34)
 local candyCaneChaseStatus = hint("AUTO WALK | OFF | Waiting for you to enable it.", 44)
 local candyCaneTeleportStatus = hint("AUTO TP | OFF | Waiting for you to enable it.", 58)
 local candyCaneRuntime = {
@@ -1574,10 +1578,103 @@ local function scanCandyCaneWorldObjects()
     table.insert(lines, "Last Effect: " .. tostring(candyCaneData.lastEffect))
     table.insert(lines, "Last Notification: " .. tostring(candyCaneData.lastNotification))
     table.insert(lines, "================================================")
-    candyCaneData.worldReport = table.concat(lines, "\n")
+    candyCaneData.worldReportBase = table.concat(lines, "\n")
+    candyCaneData.worldReport = candyCaneData.worldReportBase
     print(candyCaneData.worldReport)
     return candyCaneData.worldReport
 end
+
+-- Refresh the live candidate summary from the DescendantAdded watcher.
+-- This does not repeatedly traverse all Workspace descendants.
+local function refreshCandyCaneLiveWorldSnapshot()
+    if not candyCaneData.active then return end
+
+    local entries = {}
+    local liveCount = 0
+    for instance, info in pairs(candyCaneLiveCandidates) do
+        if instance and instance.Parent then
+            liveCount += 1
+            local position = candyCaneInstancePosition(instance)
+            local positionText = position
+                and string.format("%.1f, %.1f, %.1f", position.X, position.Y, position.Z)
+                or "unavailable"
+            entries[#entries + 1] = "[LIVE] " .. candyCaneObjectPath(instance)
+                .. " | " .. tostring(info.source)
+                .. " | Position: " .. positionText
+        else
+            candyCaneLiveCandidates[instance] = nil
+        end
+    end
+    table.sort(entries)
+
+    local updatedAt = os.date("%Y-%m-%d %H:%M:%S")
+    local liveLines = {
+        "========== AUTOMATIC LIVE WORLD UPDATE ==========",
+        "Updated: " .. updatedAt,
+        "Rain ID: " .. tostring(candyCaneData.rainId),
+        "Event phase: " .. tostring(candyCaneData.eventPhase),
+        "RainData drops: " .. tostring(candyCaneData.rainDataDropCount),
+        "Live candidate count: " .. tostring(liveCount),
+    }
+    if #entries == 0 then
+        liveLines[#liveLines + 1] = "No currently registered live visual candidates."
+    else
+        for i = 1, math.min(#entries, 100) do
+            liveLines[#liveLines + 1] = entries[i]
+        end
+        if #entries > 100 then
+            liveLines[#liveLines + 1] = "[Live candidate listing capped at 100.]"
+        end
+    end
+    liveLines[#liveLines + 1] = "=================================================="
+
+    candyCaneData.worldLiveCandidateCount = liveCount
+    candyCaneData.lastWorldLiveUpdate = os.date("%H:%M:%S")
+    local baseReport = candyCaneData.worldReportBase
+        or "Automatic full world scan is starting; live candidate tracking is active."
+    candyCaneData.worldReport = baseReport .. "\n\n" .. table.concat(liveLines, "\n")
+    candyCaneWorldStatus.Text = "WORLD SCAN | LIVE | " .. tostring(liveCount)
+        .. " candidate(s) | " .. candyCaneData.lastWorldLiveUpdate
+end
+
+-- Run one detailed Workspace/data scan per rain ID. Ongoing updates come from
+-- the live watcher above, avoiding a costly full Workspace traversal every tick.
+local function queueCandyCaneAutomaticWorldScan(reason)
+    if not candyCaneData.active then return end
+    local rainId = tostring(candyCaneData.rainId or "Unknown")
+    if rainId == "" then rainId = "Unknown" end
+    if candyCaneData.worldScanAutoRainId == rainId then return end
+
+    candyCaneData.worldScanAutoRainId = rainId
+    candyCaneWorldStatus.Text = "WORLD SCAN | AUTO STARTING | " .. rainId
+    task.spawn(function()
+        task.wait(0.2)
+        if not state.alive or not gui.Parent or not candyCaneData.active
+            or tostring(candyCaneData.rainId or "Unknown") ~= rainId then
+            return
+        end
+
+        local ok, result = pcall(scanCandyCaneWorldObjects)
+        if not ok then
+            candyCaneData.lastWorldScan = os.date("%H:%M:%S")
+            candyCaneWorldStatus.Text = "WORLD SCAN | AUTO ERROR | " .. tostring(result)
+            candyCaneData.worldReport = "Automatic world scan failed: " .. tostring(result)
+        else
+            refreshCandyCaneLiveWorldSnapshot()
+        end
+    end)
+end
+
+-- Keep the live report current while the rain is active. The full Workspace
+-- scan runs once at event start; this lightweight refresh reads cached visuals.
+task.spawn(function()
+    while state.alive and gui.Parent do
+        if candyCaneData.active then
+            pcall(refreshCandyCaneLiveWorldSnapshot)
+        end
+        task.wait(1.25)
+    end
+end)
 
 local candyCaneControls = make("Frame", {
     Size = UDim2.new(1, -5, 0, 32),
@@ -1642,6 +1739,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Last Effect: " .. tostring(candyCaneData.lastEffect),
         "Last Notification: " .. tostring(candyCaneData.lastNotification),
         "Last World Scan: " .. tostring(candyCaneData.lastWorldScan),
+        "Last Live World Update: " .. tostring(candyCaneData.lastWorldLiveUpdate),
+        "Live World Candidates: " .. tostring(candyCaneData.worldLiveCandidateCount or 0),
         "",
         tostring(candyCaneData.worldReport or "Run SCAN WORLD to include object candidates."),
         "=============================================",
@@ -3420,6 +3519,7 @@ if candyCaneEffect and candyCaneEffect:IsA("RemoteEvent") then
                 candyCaneData.rainId = newRainId
             end
             startCandyCaneLiveTracking()
+            queueCandyCaneAutomaticWorldScan("RainStarted effect")
             candyCaneRuntime.claimStatus = "Not claimed"
             candyCaneRuntime.lastProgress = tonumber(candyCaneData.rainCollected)
             candyCaneRuntime.lastProgressAt = os.clock()
@@ -3517,6 +3617,7 @@ local function syncCandyCaneEventState()
             candyCaneRuntime.cleanupGeneration += 1
         end
         startCandyCaneLiveTracking()
+        queueCandyCaneAutomaticWorldScan("Event folder Phase=Raining")
         if state.switches.autoCandyCaneChase and not candyCaneRuntime.collecting then
             pcall(startCandyCaneCollector)
         end
