@@ -2120,12 +2120,12 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             matchedDrops[bestIndex] = true
             local visualMarker = "__visualSeen:" .. tostring(bestIndex)
             candyCaneRuntime.visitedTargets[visualMarker] = true
+            target.dropIndex = bestIndex
+            target.key = tostring(candyCaneData.rainId) .. ":drop:" .. tostring(bestIndex)
             local priorAttempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
             if priorAttempts > 0 and priorAttempts < 99 then
                 candyCaneRuntime.visitedTargets[target.key] = 0
             end
-            target.dropIndex = bestIndex
-            target.key = tostring(candyCaneData.rainId) .. ":drop:" .. tostring(bestIndex)
             target.name = "Candy Cane #" .. tostring(bestIndex)
             target.source = "Live FloatingCollectable visual (RainData matched)"
             local matchedDrop = drops[bestIndex]
