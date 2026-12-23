@@ -688,7 +688,7 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Follows the official RainData index order; retries unconfirmed drops until expiry; uses adaptive speed.")
+addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Chooses the nearest practical target; preserves each official RainData index; backs off failed targets.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -769,6 +769,7 @@ local candyCaneRuntime = {
     collecting = false,
     collectionRainId = nil,
     visitedTargets = {},
+    retryAfter = {},
     targetsReached = 0,
     targetsSkipped = 0,
     targetsTotal = 0,
@@ -2433,6 +2434,7 @@ local function startCandyCaneCollector()
     candyCaneRuntime.targetsSkipped = 0
     candyCaneRuntime.targetsTotal = 0
     candyCaneRuntime.visitedTargets = {}
+    candyCaneRuntime.retryAfter = {}
     candyCaneRuntime.urgentSpeedActivations = 0
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Watching for random cane spawns"
@@ -2464,60 +2466,84 @@ local function startCandyCaneCollector()
             local serverNow = workspace:GetServerTimeNow()
             local function selectBestCandyCaneTarget(targetList, selectionTime)
                 local bestTarget, bestReadyAt, bestDistance = nil, math.huge, math.huge
-                local urgentTarget, urgentExpiry, urgentDistance = nil, math.huge, math.huge
+                local urgentTarget, urgentSlack, urgentDistance = nil, math.huge, math.huge
+                local leastImpossibleTarget, leastImpossibleSlack = nil, -math.huge
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
+                local earliestRetryAt = nil
+                local localNow = os.clock()
                 local moveSpeed = math.max(CANDY_CANE_WALK_SPEED, 8)
 
                 for _, target in ipairs(targetList) do
                     local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
                     if attempts < 99 and target.instance and target.instance.Parent then
-                        local distance = (root.Position - target.position).Magnitude
-                        local dropIndex = tonumber(target.dropIndex)
-                        local collectOpensAt = tonumber(target.collectOpensAt)
-                        local expiresAt = tonumber(target.expiresAt)
+                        local retryAt = tonumber(candyCaneRuntime.retryAfter[target.key]) or 0
 
-                        if dropIndex and collectOpensAt
-                            and selectionTime < collectOpensAt
-                            and collectOpensAt < upcomingOpenAt then
-                            upcomingOpenAt = collectOpensAt
-                            upcomingIndex = dropIndex
-                        end
+                        -- A failed or unconfirmed drop must not monopolize the
+                        -- movement loop. Let other live targets run first, then
+                        -- make this index eligible again after its short backoff.
+                        if retryAt > localNow then
+                            if not earliestRetryAt or retryAt < earliestRetryAt then
+                                earliestRetryAt = retryAt
+                            end
+                        else
+                            local distance = (root.Position - target.position).Magnitude
+                            local dropIndex = tonumber(target.dropIndex)
+                            local collectOpensAt = tonumber(target.collectOpensAt)
+                            local expiresAt = tonumber(target.expiresAt)
 
-                        if not expiresAt or selectionTime < expiresAt then
-                            -- Keep RainData's original index for the official pickup,
-                            -- but choose movement by practical arrival time, not index.
-                            local travelEstimate = distance / moveSpeed * 1.65 + 1.5
-                            local estimatedReadyAt = math.max(
-                                selectionTime + travelEstimate,
-                                collectOpensAt or selectionTime
-                            )
-                            local timeRemaining = expiresAt
-                                and (expiresAt - selectionTime) or math.huge
-                            local expiryIsUrgent = expiresAt
-                                and timeRemaining <= travelEstimate
-                                    + CANDY_CANE_URGENT_BUFFER_SECONDS
+                            if dropIndex and collectOpensAt
+                                and selectionTime < collectOpensAt
+                                and collectOpensAt < upcomingOpenAt then
+                                upcomingOpenAt = collectOpensAt
+                                upcomingIndex = dropIndex
+                            end
 
-                            if expiryIsUrgent then
-                                if expiresAt < urgentExpiry
-                                    or (expiresAt == urgentExpiry and distance < urgentDistance) then
-                                    urgentExpiry = expiresAt
-                                    urgentDistance = distance
-                                    urgentTarget = target
+                            if not expiresAt or selectionTime < expiresAt then
+                                -- Preserve the official index, but score the route
+                                -- by arrival time and remaining expiry slack.
+                                local travelEstimate = distance / moveSpeed * 1.65 + 1.5
+                                local estimatedReadyAt = math.max(
+                                    selectionTime + travelEstimate,
+                                    collectOpensAt or selectionTime
+                                )
+                                local timeRemaining = expiresAt
+                                    and (expiresAt - selectionTime) or math.huge
+                                local slack = timeRemaining - travelEstimate
+                                local expiryIsUrgent = expiresAt
+                                    and timeRemaining <= travelEstimate
+                                        + CANDY_CANE_URGENT_BUFFER_SECONDS
+
+                                if expiryIsUrgent then
+                                    if slack >= 0 then
+                                        -- Choose the urgent drop with the least
+                                        -- spare time, not simply the oldest timestamp.
+                                        if slack < urgentSlack
+                                            or (slack == urgentSlack and distance < urgentDistance) then
+                                            urgentSlack = slack
+                                            urgentDistance = distance
+                                            urgentTarget = target
+                                        end
+                                    elseif slack > leastImpossibleSlack then
+                                        -- Keep a fallback only when every other
+                                        -- candidate is either cooling down or absent.
+                                        leastImpossibleSlack = slack
+                                        leastImpossibleTarget = target
+                                    end
+                                elseif not urgentTarget
+                                    and (estimatedReadyAt < bestReadyAt
+                                        or (estimatedReadyAt == bestReadyAt and distance < bestDistance)) then
+                                    bestReadyAt = estimatedReadyAt
+                                    bestDistance = distance
+                                    bestTarget = target
                                 end
-                            elseif not urgentTarget
-                                and (estimatedReadyAt < bestReadyAt
-                                    or (estimatedReadyAt == bestReadyAt and distance < bestDistance)) then
-                                bestReadyAt = estimatedReadyAt
-                                bestDistance = distance
-                                bestTarget = target
                             end
                         end
                     end
                 end
 
-                return urgentTarget or bestTarget, upcomingOpenAt, upcomingIndex
+                return urgentTarget or bestTarget or leastImpossibleTarget,
+                    upcomingOpenAt, upcomingIndex, earliestRetryAt
             end
-
             -- Recheck during movement; throttling keeps scans light on mobile.
             local lastRetargetScanAt = 0
             local function shouldRetargetCurrentTarget(currentTarget)
@@ -2651,7 +2677,7 @@ local function startCandyCaneCollector()
                 return false
             end
 
-            local nextTarget, upcomingOpenAt, upcomingIndex =
+            local nextTarget, upcomingOpenAt, upcomingIndex, nextRetryAt =
                 selectBestCandyCaneTarget(targets, serverNow)
 
             if nextTarget then
@@ -2792,6 +2818,7 @@ local function startCandyCaneCollector()
                     local rainIncreased, balanceIncreased = hasServerPickupIncrease()
                     if rainIncreased or balanceIncreased then
                         candyCaneRuntime.visitedTargets[nextTarget.key] = 99
+                        candyCaneRuntime.retryAfter[nextTarget.key] = nil
                         candyCaneRuntime.targetsReached += 1
                         local confirmation = {}
                         if rainIncreased then
@@ -2809,6 +2836,14 @@ local function startCandyCaneCollector()
                         candyCaneRuntime.visitedTargets[nextTarget.key] = attempts
                         local stillUnexpired = nextTarget.expiresAt == nil
                             or workspace:GetServerTimeNow() <= nextTarget.expiresAt
+                        if stillUnexpired then
+                            local retryDelay = reached
+                                and 2.25
+                                or math.min(1.0 + attempts * 0.75, 4.5)
+                            candyCaneRuntime.retryAfter[nextTarget.key] = os.clock() + retryDelay
+                        else
+                            candyCaneRuntime.retryAfter[nextTarget.key] = nil
+                        end
                         if not stillUnexpired then
                             candyCaneRuntime.targetsSkipped += 1
                             candyCaneRuntime.diagnostic = "RainData drop expired without server confirmation: "
@@ -2833,6 +2868,13 @@ local function startCandyCaneCollector()
                     candyCaneRuntime.diagnostic = string.format(
                         "Next RainData drop opens in %.1fs | waiting for a collectible target.",
                         waitFor
+                    )
+                elseif nextRetryAt then
+                    local retryWait = math.max(0, nextRetryAt - os.clock())
+                    candyCaneRuntime.currentTarget = "Rotating to other targets"
+                    candyCaneRuntime.diagnostic = string.format(
+                        "Recent targets are cooling down after an attempt | next retry in %.1fs.",
+                        retryWait
                     )
                 else
                     candyCaneRuntime.currentTarget = "Waiting for next random spawn"
