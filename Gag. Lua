@@ -688,7 +688,7 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Live-scans each rain; goes to the nearest detected cane first; uses RainData predictions only as fallback.")
+addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and directly repositions to the nearest detected cane; continues until no targets remain.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -775,6 +775,9 @@ local candyCaneRuntime = {
     liveScannerQueued = 0,
     liveScannerLastSeen = "Not yet detected",
     liveScannerLastSafetyScan = 0,
+    directPursuitAttempts = 0,
+    directPursuitSuccesses = 0,
+    directPursuitFailures = 0,
     targetsReached = 0,
     targetsSkipped = 0,
     targetsTotal = 0,
@@ -1756,12 +1759,15 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Removed: " .. tostring(candyCaneRuntime.liveScannerRemoved),
         "Live scanner queue: " .. tostring(candyCaneRuntime.liveScannerQueued)
             .. " | Last detection: " .. tostring(candyCaneRuntime.liveScannerLastSeen),
+        "Direct pursuit: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
+            .. "/" .. tostring(candyCaneRuntime.directPursuitAttempts)
+            .. " succeeded | " .. tostring(candyCaneRuntime.directPursuitFailures) .. " failed",
         "Movement status: " .. tostring(candyCaneRuntime.diagnostic),
         "Adaptive speed mode: " .. tostring(candyCaneRuntime.speedMode)
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: live scanner first; nearest live cane first; RainData predictions are fallback; original index retained",
+        "Auto Walk route: live scanner; direct character reposition; nearest live cane first; official pickup range verified",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -2446,6 +2452,84 @@ local function tryCandyCanePivotTo(character, root, targetPosition, generation)
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
 end
 
+-- Force Direct pursuit for Auto Walk: translate the whole character so its
+-- HumanoidRootPart lands at the cane's ground-level pickup point. This avoids
+-- spending several seconds computing paths across the map. The official
+-- controller still decides whether the pickup is valid.
+local function forceDirectCandyCanePursuit(character, root, targetPosition, generation)
+    if not character or not character.Parent or not root or not root.Parent then
+        return false, "Character/RootPart unavailable"
+    end
+    if generation ~= candyCaneRuntime.movementGeneration then
+        return false, "Direct pursuit cancelled"
+    end
+
+    local function getOfficialRange()
+        if not root.Parent then return false, math.huge, math.huge end
+        local dx = root.Position.X - targetPosition.X
+        local dz = root.Position.Z - targetPosition.Z
+        local horizontal = math.sqrt(dx * dx + dz * dz)
+        local vertical = math.abs(root.Position.Y - targetPosition.Y)
+        return horizontal <= CANDY_CANE_COLLECT_RADIUS
+            and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE,
+            horizontal, vertical
+    end
+
+    -- First attempt: move the character model by the exact offset required to
+    -- place its root at the pickup point. This is immediate and bypasses walls
+    -- or long pathfinding detours without firing a collection remote.
+    local directOK, directError = pcall(function()
+        local offset = targetPosition - root.Position
+        local pivot = character:GetPivot()
+        character:PivotTo(CFrame.new(pivot.Position + offset) * pivot.Rotation)
+        pcall(function()
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end)
+    end)
+
+    if directOK then
+        task.wait(0.06)
+        if generation ~= candyCaneRuntime.movementGeneration or not root.Parent then
+            return false, "Direct pursuit cancelled after reposition"
+        end
+        local inside, horizontal, vertical = getOfficialRange()
+        if inside then
+            return true, "Direct character reposition | official range "
+                .. string.format("%.1f H / %.1f V", horizontal, vertical)
+        end
+    end
+
+    -- Fallback: use the game's teleport module, then correct the root offset
+    -- locally if the module placed the character close but not inside range.
+    local gameOK, gameReason = tryCandyCaneGameTeleport(root, targetPosition, generation)
+    if generation ~= candyCaneRuntime.movementGeneration or not root.Parent then
+        return false, "Direct pursuit cancelled during game teleport"
+    end
+
+    if gameOK then
+        pcall(function()
+            local offset = targetPosition - root.Position
+            local pivot = character:GetPivot()
+            character:PivotTo(CFrame.new(pivot.Position + offset) * pivot.Rotation)
+            root.AssemblyLinearVelocity = Vector3.zero
+            root.AssemblyAngularVelocity = Vector3.zero
+        end)
+        task.wait(0.06)
+        local inside, horizontal, vertical = getOfficialRange()
+        if inside then
+            return true, "Game teleport + range alignment | "
+                .. string.format("%.1f H / %.1f V", horizontal, vertical)
+        end
+    end
+
+    local inside, horizontal, vertical = getOfficialRange()
+    return false, "Could not enter official pickup range | "
+        .. string.format("%.1f H / %.1f V", horizontal, vertical)
+        .. " | direct error: " .. tostring(directError)
+        .. " | game teleport: " .. tostring(gameReason)
+end
+
 -- Collection is delegated to the official controller. It sends Collect(RainId, Index)
 -- only when the cane enters its final-fall collection window and the player is close.
 local function startCandyCaneCollector()
@@ -2493,12 +2577,15 @@ local function startCandyCaneCollector()
     candyCaneRuntime.targetsTotal = 0
     candyCaneRuntime.visitedTargets = {}
     candyCaneRuntime.retryAfter = {}
+    candyCaneRuntime.directPursuitAttempts = 0
+    candyCaneRuntime.directPursuitSuccesses = 0
+    candyCaneRuntime.directPursuitFailures = 0
     candyCaneRuntime.urgentSpeedActivations = 0
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic = speedApplied
-        and "LIVE SCANNER ACTIVE | nearest detected cane first | 100 normal / 135 urgent; RainData fallback only."
-        or "LIVE SCANNER ACTIVE | nearest detected cane first | current WalkSpeed; RainData fallback only."
+        and "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | official proximity checked."
+        or "LIVE SCANNER + DIRECT PURSUIT ACTIVE | nearest live cane first | current speed not required for reposition."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2775,14 +2862,22 @@ local function startCandyCaneCollector()
 
                 local rainBefore = tonumber(candyCaneData.rainCollected)
                 local balanceBefore = tonumber(candyCaneData.candyCanes)
-                local reached, reason, retargeted = moveCandyCaneCharacter(
-                    humanoid, root, nextTarget.position, generation,
-                    nextTarget.instance, nextTarget.live == true, nextTarget.expiresAt,
-                    rushForExpiry,
-                    function()
-                        return shouldRetargetCurrentTarget(nextTarget)
-                    end
-                )
+                candyCaneRuntime.directPursuitAttempts += 1
+                local directCallOK, reached, reason = pcall(function()
+                    return forceDirectCandyCanePursuit(
+                        character, root, nextTarget.position, generation
+                    )
+                end)
+                if not directCallOK then
+                    reached = false
+                    reason = "Direct pursuit error: " .. tostring(reached)
+                end
+                if reached then
+                    candyCaneRuntime.directPursuitSuccesses += 1
+                else
+                    candyCaneRuntime.directPursuitFailures += 1
+                end
+                local retargeted = false
                 if generation ~= candyCaneRuntime.movementGeneration then break end
 
                 if retargeted then
