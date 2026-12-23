@@ -1732,7 +1732,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: lowest pending RainData index first; unconfirmed drops stay eligible until expiry; adaptive speed",
+        "Auto Walk route: nearest practical arrival; urgent expiry prioritized; RainData index retained; adaptive speed",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -2463,9 +2463,10 @@ local function startCandyCaneCollector()
 
             local serverNow = workspace:GetServerTimeNow()
             local function selectBestCandyCaneTarget(targetList, selectionTime)
-                local nextIndexedTarget, nextRainDataIndex = nil, math.huge
-                local fallbackTarget, fallbackDistance = nil, math.huge
+                local bestTarget, bestReadyAt, bestDistance = nil, math.huge, math.huge
+                local urgentTarget, urgentExpiry, urgentDistance = nil, math.huge, math.huge
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
+                local moveSpeed = math.max(CANDY_CANE_WALK_SPEED, 8)
 
                 for _, target in ipairs(targetList) do
                     local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
@@ -2483,26 +2484,38 @@ local function startCandyCaneCollector()
                         end
 
                         if not expiresAt or selectionTime < expiresAt then
-                            if dropIndex then
-                                -- The official controller advances RainData by its
-                                -- original array index. Stay with the lowest pending
-                                -- index rather than walking to a later visible cane
-                                -- that the controller is not ready to process yet.
-                                if dropIndex < nextRainDataIndex then
-                                    nextRainDataIndex = dropIndex
-                                    nextIndexedTarget = target
+                            -- Keep RainData's original index for the official pickup,
+                            -- but choose movement by practical arrival time, not index.
+                            local travelEstimate = distance / moveSpeed * 1.65 + 1.5
+                            local estimatedReadyAt = math.max(
+                                selectionTime + travelEstimate,
+                                collectOpensAt or selectionTime
+                            )
+                            local timeRemaining = expiresAt
+                                and (expiresAt - selectionTime) or math.huge
+                            local expiryIsUrgent = expiresAt
+                                and timeRemaining <= travelEstimate
+                                    + CANDY_CANE_URGENT_BUFFER_SECONDS
+
+                            if expiryIsUrgent then
+                                if expiresAt < urgentExpiry
+                                    or (expiresAt == urgentExpiry and distance < urgentDistance) then
+                                    urgentExpiry = expiresAt
+                                    urgentDistance = distance
+                                    urgentTarget = target
                                 end
-                            elseif distance < fallbackDistance then
-                                -- A live visual without a reliable RainData match is
-                                -- a fallback only; indexed controller drops win.
-                                fallbackDistance = distance
-                                fallbackTarget = target
+                            elseif not urgentTarget
+                                and (estimatedReadyAt < bestReadyAt
+                                    or (estimatedReadyAt == bestReadyAt and distance < bestDistance)) then
+                                bestReadyAt = estimatedReadyAt
+                                bestDistance = distance
+                                bestTarget = target
                             end
                         end
                     end
                 end
 
-                return nextIndexedTarget or fallbackTarget, upcomingOpenAt, upcomingIndex
+                return urgentTarget or bestTarget, upcomingOpenAt, upcomingIndex
             end
 
             -- Recheck during movement; throttling keeps scans light on mobile.
@@ -2535,13 +2548,8 @@ local function startCandyCaneCollector()
                     return true, "Current cane disappeared or expired; choosing a fresh target."
                 end
 
-                local currentDropIndex = tonumber(currentFresh.dropIndex)
-                local newDropIndex = tonumber(refreshedBest.dropIndex)
-                if newDropIndex and (not currentDropIndex or newDropIndex < currentDropIndex) then
-                    return true, "Earlier pending RainData index detected; restoring controller order."
-                elseif currentDropIndex and newDropIndex and newDropIndex > currentDropIndex then
-                    return false
-                end
+                -- Drop indices identify the server pickup; they do not dictate
+                -- the player's travel order. Compare expiry and practical arrival below.
 
                 local currentDistance = (root.Position - currentFresh.position).Magnitude
                 local newDistance = (root.Position - refreshedBest.position).Magnitude
