@@ -2358,6 +2358,7 @@ local function moveCandyCaneCharacter(
                     local lastProgressPosition = root.Position
                     local lastProgressAt = os.clock()
                     local reachedWaypoint = false
+                    local moveReissued = false
                     local moveFinished = false
                     local moveReached = false
                     local moveConnection
@@ -2400,12 +2401,19 @@ local function moveCandyCaneCharacter(
                         if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
                             lastProgressPosition = root.Position
                             lastProgressAt = now
-                        elseif now - lastProgressAt >= 2.0 then
-                            -- Reissue the same waypoint once before abandoning the route.
-                            if not reachedWaypoint then
+                        elseif now - lastProgressAt >= 1.8 then
+                            -- Reissue once. If the character still does not move,
+                            -- abandon this route and compute a new one.
+                            if not moveReissued then
+                                moveReissued = true
                                 pcall(function() humanoid:MoveTo(destination) end)
                                 lastProgressAt = now
                                 lastProgressPosition = root.Position
+                            else
+                                lastReason = "Character did not advance toward waypoint "
+                                    .. tostring(waypointIndex)
+                                replanNeeded = true
+                                break
                             end
                         end
                         task.wait(0.05)
@@ -2666,8 +2674,10 @@ local function startCandyCaneCollector()
                             -- Estimate a practical walk arrival with a small path/turning
                             -- allowance. Reject drops that cannot be reached before their
                             -- server collection window closes.
-                            local travelSeconds = horizontalDistance
-                                / math.max(CANDY_CANE_URGENT_WALK_SPEED, 8) * 1.35 + 0.55
+                            local travelSeconds = horizontalDistance <= CANDY_CANE_COLLECT_RADIUS
+                                and 0
+                                or (horizontalDistance
+                                    / math.max(CANDY_CANE_URGENT_WALK_SPEED, 8) * 1.35 + 0.55)
                             local arrivalAt = selectionTime + travelSeconds
                             local canReachWindow = not closeAt
                                 or arrivalAt <= closeAt - 0.08
