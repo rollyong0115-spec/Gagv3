@@ -2497,6 +2497,7 @@ local function forceDirectCandyCanePursuit(
         bodyVelocity.Parent = root
     end)
     if not createOK or not bodyVelocity then
+        restoreCandyCaneWalkSpeed()
         return false, "Could not create physical movement force: " .. tostring(createError)
     end
 
@@ -2962,7 +2963,7 @@ local function startCandyCaneCollector()
                 else
                     candyCaneRuntime.directPursuitFailures += 1
                 end
-                local retargeted = false
+                retargeted = retargeted == true
                 if generation ~= candyCaneRuntime.movementGeneration then break end
 
                 if retargeted then
@@ -2990,7 +2991,15 @@ local function startCandyCaneCollector()
                     local expiresAt = tonumber(nextTarget.expiresAt)
                     local waitUntilOpen = collectOpensAt
                         and math.max(0, collectOpensAt - serverNow) or 0
-                    local waitSeconds = waitUntilOpen + CANDY_CANE_COLLECTION_CONFIRM_SECONDS
+                    local collectClosesAt = tonumber(nextTarget.collectClosesAt)
+                    local waitSeconds
+                    if collectClosesAt then
+                        -- Stay in the pickup radius through the actual final-fall
+                        -- window, not for the full 120-second visual lifetime.
+                        waitSeconds = math.max(0, collectClosesAt - serverNow) + 0.12
+                    else
+                        waitSeconds = waitUntilOpen + CANDY_CANE_COLLECTION_CONFIRM_SECONDS
+                    end
                     if expiresAt then
                         waitSeconds = math.min(waitSeconds,
                             math.max(0, expiresAt - serverNow))
@@ -4118,6 +4127,8 @@ if candyCaneDataStream and candyCaneDataStream:IsA("RemoteEvent") then
                     candyCaneRuntime.targetsReached = 0
                     candyCaneRuntime.targetsSkipped = 0
                     candyCaneRuntime.acceptedProgress = 0
+                    candyCaneRuntime.lastProgress = tonumber(candyCaneData.rainCollected)
+                    candyCaneRuntime.collectionBaseline = tonumber(candyCaneData.rainCollected) or 0
                     candyCaneRuntime.claimStatus = "Not claimed"
                 end
                 if candyCaneData.pendingCleanupReason then
