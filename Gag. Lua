@@ -688,7 +688,7 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and directly pursues RainData indices in order, 1 through the actual drop count.")
+addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and physically force-moves toward each indexed cane; missed fall windows are skipped.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -778,6 +778,9 @@ local candyCaneRuntime = {
     directPursuitAttempts = 0,
     directPursuitSuccesses = 0,
     directPursuitFailures = 0,
+    missedCollectionWindows = 0,
+    lastMissedDropIndex = nil,
+    collectionBaseline = 0,
     targetsReached = 0,
     targetsSkipped = 0,
     targetsTotal = 0,
@@ -1759,15 +1762,18 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Removed: " .. tostring(candyCaneRuntime.liveScannerRemoved),
         "Live scanner queue: " .. tostring(candyCaneRuntime.liveScannerQueued)
             .. " | Last detection: " .. tostring(candyCaneRuntime.liveScannerLastSeen),
-        "Direct pursuit in official range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
+        "Physical force movement reached range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
             .. "/" .. tostring(candyCaneRuntime.directPursuitAttempts)
-            .. " | failed: " .. tostring(candyCaneRuntime.directPursuitFailures),
+            .. " | movement failures: " .. tostring(candyCaneRuntime.directPursuitFailures),
+        "Missed fall windows: " .. tostring(candyCaneRuntime.missedCollectionWindows)
+            .. " | Last missed index: " .. tostring(candyCaneRuntime.lastMissedDropIndex or "None"),
+        "RainCollected baseline: " .. tostring(candyCaneRuntime.collectionBaseline or 0),
         "Movement status: " .. tostring(candyCaneRuntime.diagnostic),
         "Adaptive speed mode: " .. tostring(candyCaneRuntime.speedMode)
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: RainData indices 1..N in order; live model position used per index; direct reposition; official pickup range verified",
+        "Auto Walk route: chronological RainData indices; physical force movement; stale fall windows skipped; official pickup only",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -2042,6 +2048,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if matchedDropAt then
                 target.collectOpensAt = matchedDropAt
                     + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION
+                target.collectClosesAt = matchedDropAt + fallTime
                 target.expiresAt = matchedDropAt + fallTime + lifetime
             end
         end
@@ -2098,6 +2105,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                             dropIndex = index,
                             collectOpensAt = dropAt
                                 + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION,
+                            collectClosesAt = dropAt + fallTime,
                             expiresAt = dropAt + fallTime + lifetime,
                         }
                     end
@@ -2452,84 +2460,166 @@ local function tryCandyCanePivotTo(character, root, targetPosition, generation)
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
 end
 
--- Force Direct pursuit for Auto Walk: translate the whole character so its
--- HumanoidRootPart lands at the cane's ground-level pickup point. This avoids
--- spending several seconds computing paths across the map. The official
--- controller still decides whether the pickup is valid.
-local function forceDirectCandyCanePursuit(character, root, targetPosition, generation)
-    if not character or not character.Parent or not root or not root.Parent then
-        return false, "Character/RootPart unavailable"
+-- Physical force pursuit for Auto Walk. This never calls PivotTo or a
+-- teleport module: a BodyVelocity continuously drives the character toward the
+-- pickup while Humanoid movement remains active. The normal game controller
+-- still validates and awards the collection.
+local function forceDirectCandyCanePursuit(
+    character, humanoid, root, targetPosition, generation,
+    targetInstance, targetIsLive, targetExpiresAt, targetCollectClosesAt,
+    shouldRetarget
+)
+    if not character or not character.Parent
+        or not humanoid or not humanoid.Parent
+        or not root or not root.Parent then
+        return false, "Character/Humanoid/RootPart unavailable"
     end
     if generation ~= candyCaneRuntime.movementGeneration then
-        return false, "Direct pursuit cancelled"
+        return false, "Force movement cancelled"
     end
 
-    local function getOfficialRange()
-        if not root.Parent then return false, math.huge, math.huge end
-        local dx = root.Position.X - targetPosition.X
-        local dz = root.Position.Z - targetPosition.Z
-        local horizontal = math.sqrt(dx * dx + dz * dz)
-        local vertical = math.abs(root.Position.Y - targetPosition.Y)
-        return horizontal <= CANDY_CANE_COLLECT_RADIUS
-            and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE,
-            horizontal, vertical
-    end
+    local startPosition = root.Position
+    local initialDistance = (Vector3.new(startPosition.X, 0, startPosition.Z)
+        - Vector3.new(targetPosition.X, 0, targetPosition.Z)).Magnitude
+    local expiresIn = targetCollectClosesAt
+        and math.max(0, targetCollectClosesAt - workspace:GetServerTimeNow()) or math.huge
+    local speed = (expiresIn <= initialDistance / CANDY_CANE_URGENT_WALK_SPEED + 0.45)
+        and CANDY_CANE_URGENT_WALK_SPEED or CANDY_CANE_WALK_SPEED
+    applyCandyCaneWalkSpeed(humanoid, speed, speed > CANDY_CANE_WALK_SPEED and "URGENT FORCE" or "FORCE MOVE")
 
-    -- First attempt: move the character model by the exact offset required to
-    -- place its root at the pickup point. This is immediate and bypasses walls
-    -- or long pathfinding detours without firing a collection remote.
-    local directOK, directError = pcall(function()
-        local offset = targetPosition - root.Position
-        local pivot = character:GetPivot()
-        character:PivotTo(CFrame.new(pivot.Position + offset) * pivot.Rotation)
-        pcall(function()
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
-        end)
+    local bodyVelocity
+    local createOK, createError = pcall(function()
+        bodyVelocity = Instance.new("BodyVelocity")
+        bodyVelocity.Name = "CandyCaneForceMove"
+        bodyVelocity.P = 24000
+        bodyVelocity.MaxForce = Vector3.new(10000000, 10000000, 10000000)
+        bodyVelocity.Velocity = Vector3.zero
+        bodyVelocity.Parent = root
     end)
+    if not createOK or not bodyVelocity then
+        return false, "Could not create physical movement force: " .. tostring(createError)
+    end
 
-    if directOK then
-        task.wait(0.06)
-        if generation ~= candyCaneRuntime.movementGeneration or not root.Parent then
-            return false, "Direct pursuit cancelled after reposition"
+    local function stopForce()
+        if bodyVelocity then
+            pcall(function() bodyVelocity:Destroy() end)
+            bodyVelocity = nil
         end
-        local inside, horizontal, vertical = getOfficialRange()
-        if inside then
-            return true, "Direct character reposition | official range "
-                .. string.format("%.1f H / %.1f V", horizontal, vertical)
+        if humanoid and humanoid.Parent then
+            pcall(function() humanoid:Move(Vector3.zero, false) end)
         end
     end
 
-    -- Fallback: use the game's teleport module, then correct the root offset
-    -- locally if the module placed the character close but not inside range.
-    local gameOK, gameReason = tryCandyCaneGameTeleport(root, targetPosition, generation)
-    if generation ~= candyCaneRuntime.movementGeneration or not root.Parent then
-        return false, "Direct pursuit cancelled during game teleport"
+    local function getDistances()
+        if not root.Parent then return math.huge, math.huge end
+        local dx = targetPosition.X - root.Position.X
+        local dz = targetPosition.Z - root.Position.Z
+        return math.sqrt(dx * dx + dz * dz), math.abs(targetPosition.Y - root.Position.Y)
     end
 
-    if gameOK then
+    local maxTravelTime = math.clamp(initialDistance / math.max(speed, 8) * 1.8 + 1.2, 2.5, 10)
+    if targetCollectClosesAt then
+        maxTravelTime = math.min(
+            maxTravelTime,
+            math.max(0.15, targetCollectClosesAt - workspace:GetServerTimeNow() + 0.35)
+        )
+    end
+    local deadline = os.clock() + maxTravelTime
+    local lastPosition = root.Position
+    local lastProgressAt = os.clock()
+    local lastJumpAt = 0
+    local lastRetargetAt = 0
+
+    while os.clock() < deadline do
+        if generation ~= candyCaneRuntime.movementGeneration
+            or not candyCaneMovementValid(humanoid, root, generation) then
+            stopForce()
+            return false, "Force movement cancelled"
+        end
+        if targetExpiresAt and workspace:GetServerTimeNow() > targetExpiresAt then
+            stopForce()
+            return false, "Target visual expired"
+        end
+        if targetCollectClosesAt
+            and workspace:GetServerTimeNow() > targetCollectClosesAt then
+            stopForce()
+            return false, "Official fall collection window passed"
+        end
+        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
+            local horizontal, vertical = getDistances()
+            stopForce()
+            if horizontal <= CANDY_CANE_COLLECT_RADIUS
+                and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE then
+                return true, "Live cane disappeared while inside official pickup range"
+            end
+            return false, "Live cane disappeared before arrival"
+        end
+
+        if type(shouldRetarget) == "function"
+            and os.clock() - lastRetargetAt >= 0.35 then
+            lastRetargetAt = os.clock()
+            local ok, switch, switchReason = pcall(shouldRetarget)
+            if ok and switch then
+                stopForce()
+                return false, tostring(switchReason or "A better indexed target appeared"), true
+            end
+        end
+
+        local horizontal, vertical = getDistances()
+        if horizontal <= 4.5
+            and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE then
+            stopForce()
+            return true, string.format(
+                "Physical force movement reached pickup | %.1f horizontal / %.1f vertical",
+                horizontal, vertical
+            )
+        end
+
+        local delta = Vector3.new(
+            targetPosition.X - root.Position.X,
+            0,
+            targetPosition.Z - root.Position.Z
+        )
+        local direction = delta.Magnitude > 0.05 and delta.Unit or Vector3.zero
+        local verticalVelocity = math.clamp((targetPosition.Y - root.Position.Y) * 2.0, -22, 22)
+        local commandedVelocity = Vector3.new(
+            direction.X * speed,
+            verticalVelocity,
+            direction.Z * speed
+        )
         pcall(function()
-            local offset = targetPosition - root.Position
-            local pivot = character:GetPivot()
-            character:PivotTo(CFrame.new(pivot.Position + offset) * pivot.Rotation)
-            root.AssemblyLinearVelocity = Vector3.zero
-            root.AssemblyAngularVelocity = Vector3.zero
+            bodyVelocity.Velocity = commandedVelocity
+            humanoid:Move(direction, false)
         end)
-        task.wait(0.06)
-        local inside, horizontal, vertical = getOfficialRange()
-        if inside then
-            return true, "Game teleport + range alignment | "
-                .. string.format("%.1f H / %.1f V", horizontal, vertical)
+
+        -- A short jump recovery helps the direct-force mover clear small
+        -- ledges/obstacles. It does not disable collisions or teleport.
+        local now = os.clock()
+        if (root.Position - lastPosition).Magnitude >= 0.65 then
+            lastPosition = root.Position
+            lastProgressAt = now
+        elseif now - lastProgressAt >= 0.7 and now - lastJumpAt >= 0.8 then
+            lastJumpAt = now
+            lastProgressAt = now
+            pcall(function()
+                humanoid.Jump = true
+                bodyVelocity.Velocity = Vector3.new(
+                    direction.X * speed,
+                    math.max(verticalVelocity, 34),
+                    direction.Z * speed
+                )
+            end)
         end
+        task.wait(0.05)
     end
 
-    local inside, horizontal, vertical = getOfficialRange()
-    return false, "Could not enter official pickup range | "
-        .. string.format("%.1f H / %.1f V", horizontal, vertical)
-        .. " | direct error: " .. tostring(directError)
-        .. " | game teleport: " .. tostring(gameReason)
+    local horizontal, vertical = getDistances()
+    stopForce()
+    return false, string.format(
+        "Physical force movement timed out | %.1f horizontal / %.1f vertical",
+        horizontal, vertical
+    )
 end
-
 -- Collection is delegated to the official controller. It sends Collect(RainId, Index)
 -- only when the cane enters its final-fall collection window and the player is close.
 local function startCandyCaneCollector()
@@ -2579,11 +2669,14 @@ local function startCandyCaneCollector()
     candyCaneRuntime.directPursuitAttempts = 0
     candyCaneRuntime.directPursuitSuccesses = 0
     candyCaneRuntime.directPursuitFailures = 0
+    candyCaneRuntime.missedCollectionWindows = 0
+    candyCaneRuntime.lastMissedDropIndex = nil
+    candyCaneRuntime.collectionBaseline = tonumber(candyCaneData.rainCollected) or 0
     candyCaneRuntime.urgentSpeedActivations = 0
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic =
-        "LIVE SCANNER + DIRECT PURSUIT ACTIVE | RainData index order 1..N | official proximity checked; WalkSpeed preserved."
+        "LIVE SCANNER + PHYSICAL FORCE MOVEMENT ACTIVE | chronological index order | no PivotTo or teleport in Auto Walk."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2604,12 +2697,13 @@ local function startCandyCaneCollector()
             local targets = getCandyCaneMovementTargets(
                 latestContainer, latestChaseModel, character, humanoid, root, true
             )
-            candyCaneRuntime.targetsTotal = #targets
+            candyCaneRuntime.targetsTotal = tonumber(candyCaneData.rainDataDropCount) or #targets
 
             local serverNow = workspace:GetServerTimeNow()
             local function selectNextIndexedCandyCaneTarget(targetList, selectionTime)
                 local nextIndexedTarget, nextDropIndex = nil, math.huge
                 local nextIndexedRetryAt = 0
+                local nextIndexedCloseAt = nil
                 local nearestUnindexedLive, nearestUnindexedDistance = nil, math.huge
                 local upcomingOpenAt, upcomingIndex = math.huge, nil
                 local localNow = os.clock()
@@ -2620,6 +2714,7 @@ local function startCandyCaneCollector()
                         local dropIndex = tonumber(target.dropIndex)
                         local retryAt = tonumber(candyCaneRuntime.retryAfter[target.key]) or 0
                         local collectOpensAt = tonumber(target.collectOpensAt)
+                        local collectClosesAt = tonumber(target.collectClosesAt)
                         local expiresAt = tonumber(target.expiresAt)
 
                         if dropIndex and collectOpensAt
@@ -2629,32 +2724,39 @@ local function startCandyCaneCollector()
                             upcomingIndex = dropIndex
                         end
 
-                        if not expiresAt or selectionTime < expiresAt then
-                            if dropIndex then
-                                -- The official controller processes RainData indices
-                                -- sequentially. Match that order so proximity is
-                                -- supplied for the index the controller is handling.
-                                if dropIndex < nextDropIndex then
-                                    nextDropIndex = dropIndex
-                                    nextIndexedTarget = target
-                                    nextIndexedRetryAt = retryAt
-                                elseif dropIndex == nextDropIndex
-                                    and target.live == true
-                                    and nextIndexedTarget
-                                    and nextIndexedTarget.live ~= true then
-                                    -- Prefer the live position over its prediction
-                                    -- while preserving the same official index.
-                                    nextIndexedTarget = target
-                                    nextIndexedRetryAt = retryAt
-                                end
-                            elseif target.live == true then
-                                -- An unmatched visual has no safe official index.
-                                -- It is only a fallback if no indexed drop remains.
-                                local distance = (root.Position - target.position).Magnitude
-                                if distance < nearestUnindexedDistance then
-                                    nearestUnindexedDistance = distance
-                                    nearestUnindexedLive = target
-                                end
+                        local pastCollectionWindow = collectClosesAt
+                            and selectionTime > collectClosesAt
+                        local pastVisualLifetime = expiresAt and selectionTime > expiresAt
+
+                        if pastCollectionWindow or pastVisualLifetime then
+                            -- A visual can remain for 120 seconds after its fall,
+                            -- but that does not mean its timed collection window
+                            -- is still open. Mark missed indices once and advance.
+                            if candyCaneRuntime.visitedTargets[target.key] ~= 99 then
+                                candyCaneRuntime.visitedTargets[target.key] = 99
+                                candyCaneRuntime.missedCollectionWindows += 1
+                                candyCaneRuntime.lastMissedDropIndex = dropIndex
+                                candyCaneRuntime.targetsSkipped += 1
+                            end
+                        elseif dropIndex then
+                            if dropIndex < nextDropIndex then
+                                nextDropIndex = dropIndex
+                                nextIndexedTarget = target
+                                nextIndexedRetryAt = retryAt
+                                nextIndexedCloseAt = collectClosesAt
+                            elseif dropIndex == nextDropIndex
+                                and target.live == true
+                                and nextIndexedTarget
+                                and nextIndexedTarget.live ~= true then
+                                nextIndexedTarget = target
+                                nextIndexedRetryAt = retryAt
+                                nextIndexedCloseAt = collectClosesAt
+                            end
+                        elseif target.live == true then
+                            local distance = (root.Position - target.position).Magnitude
+                            if distance < nearestUnindexedDistance then
+                                nearestUnindexedDistance = distance
+                                nearestUnindexedLive = target
                             end
                         end
                     end
@@ -2662,10 +2764,7 @@ local function startCandyCaneCollector()
 
                 if nextIndexedTarget then
                     if nextIndexedRetryAt > localNow then
-                        -- Hold the current index during cooldown. Do not move to
-                        -- later indices while the official controller may still
-                        -- be waiting for this earlier drop.
-                        return nil, math.huge, nil,
+                        return nil, upcomingOpenAt, upcomingIndex,
                             nextIndexedRetryAt, nextDropIndex
                     end
                     return nextIndexedTarget, upcomingOpenAt, upcomingIndex, nil, nil
@@ -2842,15 +2941,21 @@ local function startCandyCaneCollector()
                 local rainBefore = tonumber(candyCaneData.rainCollected)
                 local balanceBefore = tonumber(candyCaneData.candyCanes)
                 candyCaneRuntime.directPursuitAttempts += 1
-                local directCallOK, reached, reason = pcall(function()
+                local directCallOK, reached, reason, retargeted = pcall(function()
                     return forceDirectCandyCanePursuit(
-                        character, root, nextTarget.position, generation
+                        character, humanoid, root, nextTarget.position, generation,
+                        nextTarget.instance, nextTarget.live == true,
+                        nextTarget.expiresAt, nextTarget.collectClosesAt,
+                        function()
+                            return shouldRetargetCurrentTarget(nextTarget)
+                        end
                     )
                 end)
                 if not directCallOK then
                     local directError = reached
                     reached = false
-                    reason = "Direct pursuit error: " .. tostring(directError)
+                    reason = "Physical force movement error: " .. tostring(directError)
+                    retargeted = false
                 end
                 if reached then
                     candyCaneRuntime.directPursuitSuccesses += 1
@@ -2984,8 +3089,8 @@ local function startCandyCaneCollector()
                             or workspace:GetServerTimeNow() <= nextTarget.expiresAt
                         if stillUnexpired then
                             local retryDelay = reached
-                                and 2.25
-                                or math.min(1.0 + attempts * 0.75, 4.5)
+                                and 0.12
+                                or math.min(0.18 + attempts * 0.08, 0.45)
                             candyCaneRuntime.retryAfter[nextTarget.key] = os.clock() + retryDelay
                         else
                             candyCaneRuntime.retryAfter[nextTarget.key] = nil
@@ -4033,6 +4138,12 @@ if candyCaneDataStream and candyCaneDataStream:IsA("RemoteEvent") then
             if progress and progress ~= candyCaneRuntime.lastProgress then
                 if candyCaneRuntime.lastProgress ~= nil and progress > candyCaneRuntime.lastProgress then
                     candyCaneRuntime.acceptedProgress += progress - candyCaneRuntime.lastProgress
+                    if candyCaneRuntime.collecting then
+                        candyCaneRuntime.targetsReached = math.max(
+                            candyCaneRuntime.targetsReached,
+                            candyCaneRuntime.acceptedProgress
+                        )
+                    end
                 end
                 candyCaneRuntime.lastProgress = progress
                 candyCaneRuntime.lastProgressAt = os.clock()
