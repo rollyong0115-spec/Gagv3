@@ -688,15 +688,15 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Force Direct Candy Cane Chase", "Live-scans each rain and physically force-moves toward each indexed cane; missed fall windows are skipped.")
+addToggle("autoCandyCaneChase", "Candy Cane Chase (GPS Path)", "Live-scans each rain and follows a visible PathfindingService waypoint route using smooth Humanoid movement.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
 -- get a temporary boost, while the final approach slows down for pickup range.
-local CANDY_CANE_WALK_SPEED = 100
-local CANDY_CANE_URGENT_WALK_SPEED = 135
-local CANDY_CANE_APPROACH_WALK_SPEED = 90
-local CANDY_CANE_APPROACH_DISTANCE = 3
+local CANDY_CANE_WALK_SPEED = 40
+local CANDY_CANE_URGENT_WALK_SPEED = 48
+local CANDY_CANE_APPROACH_WALK_SPEED = 24
+local CANDY_CANE_APPROACH_DISTANCE = 12
 local CANDY_CANE_URGENT_BUFFER_SECONDS = 1.5
 -- Mirrored from the official CandyCaneChaseController proximity/timing checks.
 local CANDY_CANE_COLLECT_RADIUS = 6
@@ -1765,9 +1765,9 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Removed: " .. tostring(candyCaneRuntime.liveScannerRemoved),
         "Live scanner queue: " .. tostring(candyCaneRuntime.liveScannerQueued)
             .. " | Last detection: " .. tostring(candyCaneRuntime.liveScannerLastSeen),
-        "Physical force movement reached range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
+        "Pathfinding walk reached pickup range: " .. tostring(candyCaneRuntime.directPursuitSuccesses)
             .. "/" .. tostring(candyCaneRuntime.directPursuitAttempts)
-            .. " | movement failures: " .. tostring(candyCaneRuntime.directPursuitFailures),
+            .. " | navigation failures: " .. tostring(candyCaneRuntime.directPursuitFailures),
         "Missed fall windows: " .. tostring(candyCaneRuntime.missedCollectionWindows)
             .. " | Last missed index: " .. tostring(candyCaneRuntime.lastMissedDropIndex or "None"),
         "RainCollected baseline: " .. tostring(candyCaneRuntime.collectionBaseline or 0),
@@ -1776,7 +1776,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: chronological RainData indices; physical force movement; stale fall windows skipped; official pickup only",
+        "Auto Walk route: chronological RainData indices; PathfindingService GPS waypoints; smooth Humanoid MoveTo; stale fall windows skipped; official pickup only",
         "Official collection window: final 25% of fall | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -1860,9 +1860,64 @@ local function applyCandyCaneWalkSpeed(humanoid, requestedSpeed, mode)
     return ok
 end
 
+local candyCaneRouteVisualFolder = nil
+
+local function clearCandyCaneRouteVisuals()
+    if candyCaneRouteVisualFolder then
+        pcall(function() candyCaneRouteVisualFolder:Destroy() end)
+        candyCaneRouteVisualFolder = nil
+    end
+end
+
+-- Draw a local-only GPS-style route made of thin neon segments. It is refreshed
+-- as the character advances so the visible line stays ahead of the player.
+local function drawCandyCaneRouteVisuals(currentPosition, waypoints, firstIndex)
+    clearCandyCaneRouteVisuals()
+    if not currentPosition or type(waypoints) ~= "table" then return end
+    local ok, folder = pcall(function()
+        local newFolder = Instance.new("Folder")
+        newFolder.Name = "CandyCaneGPSRoute"
+        newFolder.Parent = workspace
+        return newFolder
+    end)
+    if not ok or not folder then return end
+    candyCaneRouteVisualFolder = folder
+    local previous = currentPosition + Vector3.new(0, 0.9, 0)
+    local created = 0
+    for index = math.max(1, tonumber(firstIndex) or 1), #waypoints do
+        if created >= 48 then break end
+        local waypoint = waypoints[index]
+        local nextPosition = waypoint and waypoint.Position
+        if typeof(nextPosition) == "Vector3" then
+            local nextPoint = nextPosition + Vector3.new(0, 0.9, 0)
+            local length = (nextPoint - previous).Magnitude
+            if length >= 0.35 then
+                pcall(function()
+                    local segment = Instance.new("Part")
+                    segment.Name = "GPSRouteSegment"
+                    segment.Anchored = true
+                    segment.CanCollide = false
+                    segment.CanTouch = false
+                    segment.CanQuery = false
+                    segment.CastShadow = false
+                    segment.Material = Enum.Material.Neon
+                    segment.Color = Color3.fromRGB(65, 220, 255)
+                    segment.Transparency = 0.12
+                    segment.Size = Vector3.new(0.22, 0.22, length)
+                    segment.CFrame = CFrame.lookAt((previous + nextPoint) * 0.5, nextPoint)
+                    segment.Parent = folder
+                end)
+                created += 1
+            end
+            previous = nextPoint
+        end
+    end
+end
+
 -- Stop the active walking worker when the toggle is disabled or the rain ends.
 state.candyCaneStop = function()
     candyCaneRuntime.movementGeneration += 1
+    clearCandyCaneRouteVisuals()
     restoreCandyCaneWalkSpeed()
     candyCaneRuntime.collecting = false
     if candyCaneRuntime.activeHumanoid and candyCaneRuntime.activeRoot then
@@ -2136,59 +2191,92 @@ local function candyCaneMovementValid(humanoid, root, generation)
         and humanoid.Health > 0
 end
 
--- Recompute paths after blocked waypoints or stalled movement. If the path
--- solver still fails, make one short direct-walk recovery attempt.
-local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation, targetInstance, targetIsLive, targetExpiresAt, rushForExpiry, shouldRetarget)
-    local function detectBetterTarget()
+-- Pathfinding-based Candy Cane Auto Walk. The Humanoid follows NavMesh
+-- waypoints using MoveTo; no physics impulse, vertical boost, PivotTo, or teleport.
+local function moveCandyCaneCharacter(
+    humanoid, root, targetPosition, generation,
+    targetInstance, targetIsLive, targetExpiresAt, targetCollectClosesAt,
+    shouldRetarget
+)
+    if not humanoid or not humanoid.Parent or not root or not root.Parent then
+        clearCandyCaneRouteVisuals()
+        return false, "Character/HumanoidRootPart unavailable"
+    end
+    if generation ~= candyCaneRuntime.movementGeneration then
+        clearCandyCaneRouteVisuals()
+        return false, "Path walk cancelled"
+    end
+
+    local function horizontalDistance(position)
+        local dx = targetPosition.X - position.X
+        local dz = targetPosition.Z - position.Z
+        return math.sqrt(dx * dx + dz * dz)
+    end
+    local function insidePickupRange()
+        return horizontalDistance(root.Position) <= 4.75
+            and math.abs(targetPosition.Y - root.Position.Y)
+                <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE
+    end
+    local function finish(success, message, wasRetargeted)
+        pcall(function() humanoid:MoveTo(root.Position) end)
+        clearCandyCaneRouteVisuals()
+        restoreCandyCaneWalkSpeed()
+        return success, message, wasRetargeted == true
+    end
+    local function checkTargetValidity()
+        if generation ~= candyCaneRuntime.movementGeneration
+            or not candyCaneMovementValid(humanoid, root, generation) then
+            return false, "Path walk cancelled"
+        end
+        local serverNow = workspace:GetServerTimeNow()
+        if targetCollectClosesAt and serverNow > targetCollectClosesAt then
+            return false, "Official fall collection window passed"
+        end
+        if targetExpiresAt and serverNow > targetExpiresAt then
+            return false, "Target visual expired"
+        end
+        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
+            if insidePickupRange() then return true, nil end
+            return false, "Live cane disappeared before arrival"
+        end
+        return true, nil
+    end
+    local function shouldSwitchTarget()
         if type(shouldRetarget) ~= "function" then return false, nil end
-        local ok, shouldSwitch, switchReason = pcall(shouldRetarget)
-        if ok and shouldSwitch then
-            pcall(function() humanoid:MoveTo(root.Position) end)
-            return true, tostring(switchReason or "A better target appeared.")
+        local ok, switch, reason = pcall(shouldRetarget)
+        if ok and switch then
+            return true, tostring(reason or "A better-timed target appeared")
         end
         return false, nil
     end
-
-    local function refreshMovementSpeed()
-        local targetDistance = (root.Position - targetPosition).Magnitude
-        local expiryRemaining = targetExpiresAt
-            and (targetExpiresAt - workspace:GetServerTimeNow()) or math.huge
-        local estimatedTravel = targetDistance / CANDY_CANE_WALK_SPEED * 1.65 + 1.5
-        local urgentNow = targetExpiresAt ~= nil
-            and expiryRemaining > 0
-            and expiryRemaining <= estimatedTravel + CANDY_CANE_URGENT_BUFFER_SECONDS
-
-        if targetDistance <= CANDY_CANE_APPROACH_DISTANCE then
-            applyCandyCaneWalkSpeed(
-                humanoid, CANDY_CANE_APPROACH_WALK_SPEED, "APPROACH"
-            )
-        elseif urgentNow then
-            applyCandyCaneWalkSpeed(
-                humanoid, CANDY_CANE_URGENT_WALK_SPEED, "URGENT RUSH"
-            )
-        else
-            applyCandyCaneWalkSpeed(humanoid, CANDY_CANE_WALK_SPEED, "NORMAL")
+    local function refreshSpeed()
+        local distance = horizontalDistance(root.Position)
+        local speed = CANDY_CANE_WALK_SPEED
+        local mode = "GPS WALK"
+        if distance <= CANDY_CANE_APPROACH_DISTANCE then
+            speed = CANDY_CANE_APPROACH_WALK_SPEED
+            mode = "GPS APPROACH"
+        elseif targetCollectClosesAt then
+            local secondsLeft = targetCollectClosesAt - workspace:GetServerTimeNow()
+            local estimatedTravel = distance / math.max(CANDY_CANE_URGENT_WALK_SPEED, 8) + 0.9
+            if secondsLeft <= estimatedTravel + CANDY_CANE_URGENT_BUFFER_SECONDS then
+                speed = CANDY_CANE_URGENT_WALK_SPEED
+                mode = "GPS URGENT"
+            end
         end
+        applyCandyCaneWalkSpeed(humanoid, speed, mode)
     end
 
-    refreshMovementSpeed()
-    local lastReason = "No route found"
-    local maxReplans = 2
+    if insidePickupRange() then return finish(true, "Already inside official pickup proximity") end
 
+    local lastReason = "No navigable route"
+    local maxReplans = 3
     for planAttempt = 1, maxReplans do
-        if not candyCaneMovementValid(humanoid, root, generation) then
-            return false, "Movement cancelled"
-        end
-        if targetExpiresAt and workspace:GetServerTimeNow() > targetExpiresAt then
-            return false, "RainData drop expired before approach"
-        end
-        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
-            return false, "Live pickup disappeared; refreshing target list"
-        end
-        if (root.Position - targetPosition).Magnitude <= 2.75 then
-            return true, "Already within pickup range"
-        end
+        local valid, invalidReason = checkTargetValidity()
+        if not valid then return finish(false, invalidReason) end
+        if insidePickupRange() then return finish(true, "Reached official pickup proximity") end
 
+        refreshSpeed()
         local path
         local pathOK, pathError = pcall(function()
             path = game:GetService("PathfindingService"):CreatePath({
@@ -2196,7 +2284,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                 AgentHeight = 5,
                 AgentCanJump = true,
                 AgentCanClimb = true,
-                WaypointSpacing = 3,
+                WaypointSpacing = 6,
             })
             path:ComputeAsync(root.Position, targetPosition)
         end)
@@ -2204,98 +2292,87 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
         if not pathOK or not path or path.Status ~= Enum.PathStatus.Success then
             lastReason = "Path computation failed"
                 .. (pathError and (": " .. tostring(pathError)) or "")
-            if planAttempt < maxReplans then task.wait(0.25) end
+            if planAttempt < maxReplans then task.wait(0.12) end
         else
             local waypoints = path:GetWaypoints()
             if #waypoints < 2 then
+                if insidePickupRange() then return finish(true, "Reached official pickup proximity") end
                 lastReason = "Path returned no usable waypoints"
-                if planAttempt < maxReplans then task.wait(0.25) end
             else
                 local blocked = false
                 local currentWaypointIndex = 2
                 local blockedConnection
                 pcall(function()
                     blockedConnection = path.Blocked:Connect(function(blockedIndex)
-                        if blockedIndex >= currentWaypointIndex then
-                            blocked = true
-                        end
+                        if blockedIndex >= currentWaypointIndex then blocked = true end
                     end)
                 end)
-
                 local replanNeeded = false
+                drawCandyCaneRouteVisuals(root.Position, waypoints, 2)
+
                 for waypointIndex = 2, #waypoints do
                     currentWaypointIndex = waypointIndex
                     local waypoint = waypoints[waypointIndex]
                     local destination = waypoint.Position
-
-                    if not candyCaneMovementValid(humanoid, root, generation) then
+                    valid, invalidReason = checkTargetValidity()
+                    if not valid then
                         if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                        return false, "Movement cancelled"
+                        return finish(false, invalidReason)
                     end
-                    if targetIsLive and (not targetInstance or not targetInstance.Parent) then
+                    if insidePickupRange() then
                         if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                        return false, "Live pickup disappeared; refreshing target list"
+                        return finish(true, "Reached official pickup proximity")
                     end
                     if waypoint.Action == Enum.PathWaypointAction.Jump then
-                        humanoid.Jump = true
+                        pcall(function() humanoid.Jump = true end)
                     end
+                    refreshSpeed()
+                    drawCandyCaneRouteVisuals(root.Position, waypoints, waypointIndex)
+                    pcall(function() humanoid:MoveTo(destination) end)
 
-                    humanoid:MoveTo(destination)
-                    local distance = (root.Position - destination).Magnitude
-                    local moveSpeed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
-                    local deadline = os.clock() + math.clamp(distance / moveSpeed * 2.5 + 2, 3, 8)
+                    local distanceToWaypoint = (root.Position - destination).Magnitude
+                    local currentSpeed = math.max(tonumber(humanoid.WalkSpeed) or CANDY_CANE_WALK_SPEED, 8)
+                    local waypointDeadline = os.clock()
+                        + math.clamp(distanceToWaypoint / currentSpeed * 2.0 + 0.9, 1.2, 4.5)
                     local lastProgressPosition = root.Position
                     local lastProgressAt = os.clock()
-                    local jumpRecoveryTried = false
                     local reachedWaypoint = false
 
-                    while os.clock() < deadline do
-                        if not candyCaneMovementValid(humanoid, root, generation) then
+                    while os.clock() < waypointDeadline do
+                        valid, invalidReason = checkTargetValidity()
+                        if not valid then
                             if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return false, "Movement cancelled"
+                            return finish(false, invalidReason)
                         end
-                        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
+                        if insidePickupRange() then
+                            reachedWaypoint = true
+                            break
+                        end
+                        local switch, switchReason = shouldSwitchTarget()
+                        if switch then
                             if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return false, "Live pickup disappeared; refreshing target list"
+                            return finish(false, switchReason, true)
                         end
-                        local shouldSwitch, switchReason = detectBetterTarget()
-                        if shouldSwitch then
-                            if blockedConnection then
-                                pcall(function() blockedConnection:Disconnect() end)
-                            end
-                            return false, switchReason or "Switching to a better target.", true
-                        end
-                        refreshMovementSpeed()
                         if blocked then
                             lastReason = "Path blocked at waypoint " .. tostring(waypointIndex)
                             replanNeeded = true
                             break
                         end
-
                         local remaining = (root.Position - destination).Magnitude
-                        if remaining <= 4 then
+                        if remaining <= 2.8 then
                             reachedWaypoint = true
                             break
                         end
-
                         local now = os.clock()
-                        if (root.Position - lastProgressPosition).Magnitude >= 0.8 then
+                        if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
                             lastProgressPosition = root.Position
                             lastProgressAt = now
-                        elseif now - lastProgressAt >= 1.2 then
-                            if not jumpRecoveryTried then
-                                jumpRecoveryTried = true
-                                humanoid.Jump = true
-                                humanoid:MoveTo(destination)
-                                lastProgressAt = now
-                                lastProgressPosition = root.Position
-                            else
-                                lastReason = "Character stuck near waypoint " .. tostring(waypointIndex)
-                                replanNeeded = true
-                                break
-                            end
+                        elseif now - lastProgressAt >= 1.0 then
+                            lastReason = "No progress near waypoint " .. tostring(waypointIndex)
+                            replanNeeded = true
+                            break
                         end
-                        task.wait(0.1)
+                        task.wait(0.08)
                     end
 
                     if not reachedWaypoint then
@@ -2305,72 +2382,38 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                         end
                         break
                     end
-                end
-
-                if blockedConnection then
-                    pcall(function() blockedConnection:Disconnect() end)
-                end
-
-                if not replanNeeded then
-                    local targetDistance = (root.Position - targetPosition).Magnitude
-                    if targetDistance <= 3.5 then
-                        return true, "Reached"
+                    if insidePickupRange() then
+                        if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
+                        return finish(true, "Pathfinding route reached pickup proximity")
                     end
-                    lastReason = "Final approach needs a new path"
                 end
-                if planAttempt < maxReplans then task.wait(0.2) end
+                if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
+                if not replanNeeded then
+                    if insidePickupRange() then return finish(true, "Pathfinding route reached pickup proximity") end
+                    lastReason = "Route ended outside pickup range"
+                end
             end
+            if planAttempt < maxReplans then task.wait(0.12) end
         end
     end
 
-    -- Final recovery: use a short direct Humanoid walk when pathfinding
-    -- cannot produce a usable route. This keeps the character moving toward
-    -- open-space pickups without leaving it stuck on a failed path forever.
-    local directDeadline = os.clock() + 3.5
-    local lastDirectPosition = root.Position
-    local lastDirectProgressAt = os.clock()
-    local directJumpTried = false
-    humanoid:MoveTo(targetPosition)
-    while os.clock() < directDeadline do
-        if not candyCaneMovementValid(humanoid, root, generation) then
-            return false, "Direct recovery cancelled"
-        end
-        if targetExpiresAt and workspace:GetServerTimeNow() > targetExpiresAt then
-            return false, "RainData drop expired during direct recovery"
-        end
-        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
-            return false, "Live pickup disappeared during direct recovery"
-        end
-        local shouldSwitch, switchReason = detectBetterTarget()
-        if shouldSwitch then
-            pcall(function() humanoid:MoveTo(root.Position) end)
-            return false, switchReason or "Switching to a better target.", true
-        end
-        refreshMovementSpeed()
-        local remaining = (root.Position - targetPosition).Magnitude
-        if remaining <= 3.5 then
-            return true, "Direct walk recovery reached pickup"
-        end
-        local now = os.clock()
-        if (root.Position - lastDirectPosition).Magnitude >= 0.7 then
-            lastDirectPosition = root.Position
-            lastDirectProgressAt = now
-        elseif now - lastDirectProgressAt >= 1.2 then
-            if not directJumpTried then
-                directJumpTried = true
-                humanoid.Jump = true
-                humanoid:MoveTo(targetPosition)
-                lastDirectPosition = root.Position
-                lastDirectProgressAt = now
-            else
-                break
-            end
-        end
-        task.wait(0.1)
+    -- Gentle MoveTo fallback for open terrain; no physics impulse or forced jump.
+    local valid, invalidReason = checkTargetValidity()
+    if not valid then return finish(false, invalidReason) end
+    refreshSpeed()
+    drawCandyCaneRouteVisuals(root.Position, {{Position = targetPosition}}, 1)
+    pcall(function() humanoid:MoveTo(targetPosition) end)
+    local fallbackDeadline = os.clock() + 1.2
+    while os.clock() < fallbackDeadline do
+        valid, invalidReason = checkTargetValidity()
+        if not valid then return finish(false, invalidReason) end
+        if insidePickupRange() then return finish(true, "Gentle direct-walk fallback reached pickup proximity") end
+        local switch, switchReason = shouldSwitchTarget()
+        if switch then return finish(false, switchReason, true) end
+        task.wait(0.08)
     end
-
-    return false, lastReason .. " after " .. tostring(maxReplans)
-        .. " path attempts; direct recovery did not reach target"
+    local remaining = horizontalDistance(root.Position)
+    return finish(false, lastReason .. "; remaining " .. string.format("%.1f", remaining) .. " studs")
 end
 
 -- Auto TP uses the game's teleport module first. If that module does not
@@ -2463,167 +2506,6 @@ local function tryCandyCanePivotTo(character, root, targetPosition, generation)
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
 end
 
--- Physical force pursuit for Auto Walk. This never calls PivotTo or a
--- teleport module: a BodyVelocity continuously drives the character toward the
--- pickup while Humanoid movement remains active. The normal game controller
--- still validates and awards the collection.
-local function forceDirectCandyCanePursuit(
-    character, humanoid, root, targetPosition, generation,
-    targetInstance, targetIsLive, targetExpiresAt, targetCollectClosesAt,
-    shouldRetarget
-)
-    if not character or not character.Parent
-        or not humanoid or not humanoid.Parent
-        or not root or not root.Parent then
-        return false, "Character/Humanoid/RootPart unavailable"
-    end
-    if generation ~= candyCaneRuntime.movementGeneration then
-        return false, "Force movement cancelled"
-    end
-
-    local startPosition = root.Position
-    local initialDistance = (Vector3.new(startPosition.X, 0, startPosition.Z)
-        - Vector3.new(targetPosition.X, 0, targetPosition.Z)).Magnitude
-    local expiresIn = targetCollectClosesAt
-        and math.max(0, targetCollectClosesAt - workspace:GetServerTimeNow()) or math.huge
-    local speed = (expiresIn <= initialDistance / CANDY_CANE_URGENT_WALK_SPEED + 0.45)
-        and CANDY_CANE_URGENT_WALK_SPEED or CANDY_CANE_WALK_SPEED
-    applyCandyCaneWalkSpeed(humanoid, speed, speed > CANDY_CANE_WALK_SPEED and "URGENT FORCE" or "FORCE MOVE")
-
-    local bodyVelocity
-    local createOK, createError = pcall(function()
-        bodyVelocity = Instance.new("BodyVelocity")
-        bodyVelocity.Name = "CandyCaneForceMove"
-        bodyVelocity.P = 24000
-        bodyVelocity.MaxForce = Vector3.new(10000000, 10000000, 10000000)
-        bodyVelocity.Velocity = Vector3.zero
-        bodyVelocity.Parent = root
-    end)
-    if not createOK or not bodyVelocity then
-        restoreCandyCaneWalkSpeed()
-        return false, "Could not create physical movement force: " .. tostring(createError)
-    end
-
-    local function stopForce()
-        if bodyVelocity then
-            pcall(function() bodyVelocity:Destroy() end)
-            bodyVelocity = nil
-        end
-        if humanoid and humanoid.Parent then
-            pcall(function() humanoid:Move(Vector3.zero, false) end)
-        end
-    end
-
-    local function getDistances()
-        if not root.Parent then return math.huge, math.huge end
-        local dx = targetPosition.X - root.Position.X
-        local dz = targetPosition.Z - root.Position.Z
-        return math.sqrt(dx * dx + dz * dz), math.abs(targetPosition.Y - root.Position.Y)
-    end
-
-    local maxTravelTime = math.clamp(initialDistance / math.max(speed, 8) * 1.8 + 1.2, 2.5, 10)
-    if targetCollectClosesAt then
-        maxTravelTime = math.min(
-            maxTravelTime,
-            math.max(0.15, targetCollectClosesAt - workspace:GetServerTimeNow() + 0.35)
-        )
-    end
-    local deadline = os.clock() + maxTravelTime
-    local lastPosition = root.Position
-    local lastProgressAt = os.clock()
-    local lastJumpAt = 0
-    local lastRetargetAt = 0
-
-    while os.clock() < deadline do
-        if generation ~= candyCaneRuntime.movementGeneration
-            or not candyCaneMovementValid(humanoid, root, generation) then
-            stopForce()
-            return false, "Force movement cancelled"
-        end
-        if targetExpiresAt and workspace:GetServerTimeNow() > targetExpiresAt then
-            stopForce()
-            return false, "Target visual expired"
-        end
-        if targetCollectClosesAt
-            and workspace:GetServerTimeNow() > targetCollectClosesAt then
-            stopForce()
-            return false, "Official fall collection window passed"
-        end
-        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
-            local horizontal, vertical = getDistances()
-            stopForce()
-            if horizontal <= CANDY_CANE_COLLECT_RADIUS
-                and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE then
-                return true, "Live cane disappeared while inside official pickup range"
-            end
-            return false, "Live cane disappeared before arrival"
-        end
-
-        if type(shouldRetarget) == "function"
-            and os.clock() - lastRetargetAt >= 0.35 then
-            lastRetargetAt = os.clock()
-            local ok, switch, switchReason = pcall(shouldRetarget)
-            if ok and switch then
-                stopForce()
-                return false, tostring(switchReason or "A better indexed target appeared"), true
-            end
-        end
-
-        local horizontal, vertical = getDistances()
-        if horizontal <= 4.5
-            and vertical <= CANDY_CANE_COLLECT_VERTICAL_TOLERANCE then
-            stopForce()
-            return true, string.format(
-                "Physical force movement reached pickup | %.1f horizontal / %.1f vertical",
-                horizontal, vertical
-            )
-        end
-
-        local delta = Vector3.new(
-            targetPosition.X - root.Position.X,
-            0,
-            targetPosition.Z - root.Position.Z
-        )
-        local direction = delta.Magnitude > 0.05 and delta.Unit or Vector3.zero
-        local verticalVelocity = math.clamp((targetPosition.Y - root.Position.Y) * 2.0, -22, 22)
-        local commandedVelocity = Vector3.new(
-            direction.X * speed,
-            verticalVelocity,
-            direction.Z * speed
-        )
-        pcall(function()
-            bodyVelocity.Velocity = commandedVelocity
-            humanoid:Move(direction, false)
-        end)
-
-        -- A short jump recovery helps the direct-force mover clear small
-        -- ledges/obstacles. It does not disable collisions or teleport.
-        local now = os.clock()
-        if (root.Position - lastPosition).Magnitude >= 0.65 then
-            lastPosition = root.Position
-            lastProgressAt = now
-        elseif now - lastProgressAt >= 0.7 and now - lastJumpAt >= 0.8 then
-            lastJumpAt = now
-            lastProgressAt = now
-            pcall(function()
-                humanoid.Jump = true
-                bodyVelocity.Velocity = Vector3.new(
-                    direction.X * speed,
-                    math.max(verticalVelocity, 34),
-                    direction.Z * speed
-                )
-            end)
-        end
-        task.wait(0.05)
-    end
-
-    local horizontal, vertical = getDistances()
-    stopForce()
-    return false, string.format(
-        "Physical force movement timed out | %.1f horizontal / %.1f vertical",
-        horizontal, vertical
-    )
-end
 -- Collection is delegated to the official controller. It sends Collect(RainId, Index)
 -- only when the cane enters its final-fall collection window and the player is close.
 local function startCandyCaneCollector()
@@ -2680,7 +2562,7 @@ local function startCandyCaneCollector()
     candyCaneRuntime.approachSpeedTransitions = 0
     candyCaneRuntime.currentTarget = "Live scanner waiting for first cane"
     candyCaneRuntime.diagnostic =
-        "LIVE SCANNER + PHYSICAL FORCE MOVEMENT ACTIVE | chronological index order | no PivotTo or teleport in Auto Walk."
+        "LIVE SCANNER + GPS PATHFINDING ACTIVE | chronological index order | Humanoid waypoint movement; no physics impulse or teleport in Auto Walk."
     updateCandyCaneChaseStatus()
 
     task.spawn(function()
@@ -2937,8 +2819,8 @@ local function startCandyCaneCollector()
                     .. (rushForExpiry and " | URGENT" or "")
                 candyCaneRuntime.diagnostic = tostring(nextTarget.source)
                     .. (rushForExpiry
-                        and " | expiry-critical target; 135 WalkSpeed rush enabled."
-                        or " | normal route; 100 WalkSpeed.")
+                        and " | expiry-critical target; 48 WalkSpeed path rush enabled."
+                        or " | normal GPS route; 40 WalkSpeed.")
                     .. " | awaiting server collection confirmation."
                 updateCandyCaneChaseStatus()
 
@@ -2946,8 +2828,8 @@ local function startCandyCaneCollector()
                 local balanceBefore = tonumber(candyCaneData.candyCanes)
                 candyCaneRuntime.directPursuitAttempts += 1
                 local directCallOK, reached, reason, retargeted = pcall(function()
-                    return forceDirectCandyCanePursuit(
-                        character, humanoid, root, nextTarget.position, generation,
+                    return moveCandyCaneCharacter(
+                        humanoid, root, nextTarget.position, generation,
                         nextTarget.instance, nextTarget.live == true,
                         nextTarget.expiresAt, nextTarget.collectClosesAt,
                         function()
