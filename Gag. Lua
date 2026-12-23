@@ -2665,7 +2665,7 @@ local function startCandyCaneCollector()
                         -- Hold the current index during cooldown. Do not move to
                         -- later indices while the official controller may still
                         -- be waiting for this earlier drop.
-                        return nil, upcomingOpenAt, upcomingIndex,
+                        return nil, math.huge, nil,
                             nextIndexedRetryAt, nextDropIndex
                     end
                     return nextIndexedTarget, upcomingOpenAt, upcomingIndex, nil, nil
