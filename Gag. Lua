@@ -783,6 +783,9 @@ local candyCaneRuntime = {
     lastNavigationTarget = "None",
     lastNavigationWaypoint = "None",
     lastNavigationPathStatus = "Not computed",
+    routeLocked = false,
+    routeLockTarget = "None",
+    farmDetourStatus = "Not initialized",
     missedCollectionWindows = 0,
     lastMissedDropIndex = nil,
     collectionBaseline = 0,
@@ -1778,6 +1781,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | " .. tostring(candyCaneRuntime.lastNavigationWaypoint)
             .. " | Path: " .. tostring(candyCaneRuntime.lastNavigationPathStatus),
         "Last navigation failure: " .. tostring(candyCaneRuntime.lastNavigationFailure),
+        "Route lock: " .. (candyCaneRuntime.routeLocked and ("ON | " .. tostring(candyCaneRuntime.routeLockTarget)) or "OFF")
+            .. " | Farm detour: " .. tostring(candyCaneRuntime.farmDetourStatus),
         "Missed fall windows: " .. tostring(candyCaneRuntime.missedCollectionWindows)
             .. " | Last missed index: " .. tostring(candyCaneRuntime.lastMissedDropIndex or "None"),
         "RainCollected baseline: " .. tostring(candyCaneRuntime.collectionBaseline or 0),
@@ -1786,8 +1791,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: nearest grounded cane first; PathfindingService GPS waypoints; 68 normal / 78 urgent / 24 approach; original RainData index retained; official pickup only",
-        "Pickup timing: opens near final fall; remains valid until Fall + Lifetime expires | proximity: 6 horizontal / 8 vertical studs",
+        "Auto Walk route: nearest grounded cane first; route locked until arrival/failure; farm high-cost detour; PathfindingService GPS waypoints; original RainData index retained; official pickup only",
+        "Official pickup window: final 25% of FallTime; Lifetime is visual cleanup only | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
         "Last Effect: " .. tostring(candyCaneData.lastEffect),
@@ -2134,7 +2139,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if matchedDropAt then
                 target.collectOpensAt = matchedDropAt
                     + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION
-                target.collectClosesAt = matchedDropAt + fallTime + lifetime
+                target.collectClosesAt = matchedDropAt + fallTime
                 target.expiresAt = matchedDropAt + fallTime + lifetime
                 target.stage = target.grounded and "GROUND" or "FALLING"
             end
@@ -2198,7 +2203,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                             dropIndex = index,
                             collectOpensAt = dropAt
                                 + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION,
-                            collectClosesAt = dropAt + fallTime + lifetime,
+                            collectClosesAt = dropAt + fallTime,
                             expiresAt = dropAt + fallTime + lifetime,
                             grounded = serverNow >= dropAt + fallTime,
                             stage = serverNow >= dropAt + fallTime and "GROUND" or "FALLING",
@@ -2227,6 +2232,107 @@ local function candyCaneMovementValid(humanoid, root, generation)
         and humanoid and humanoid.Parent
         and humanoid.Health > 0
 end
+
+-- Build a local PathfindingModifier over the owned farm so GPS paths
+-- strongly prefer going around the plot/fence instead of routing through it.
+local CANDY_CANE_FARM_AVOID_LABEL = "CandyCaneAvoidFarm"
+local CANDY_CANE_FARM_AVOID_COST = 10000
+local candyCaneFarmAvoidZone = nil
+local candyCaneFarmAvoidModel = nil
+
+local function findCandyCaneOwnedFarmModel()
+    local farms = workspace:FindFirstChild("Farm")
+    if not farms then return nil end
+
+    for _, farm in ipairs(farms:GetChildren()) do
+        local important = farm:FindFirstChild("Important")
+        local data = important and important:FindFirstChild("Data")
+        local owner = data and data:FindFirstChild("Owner")
+        if owner and tostring(owner.Value) == player.Name then
+            return farm
+        end
+    end
+
+    -- Captured Grow a Garden structure used when owner metadata is absent.
+    return farms:FindFirstChild("Farm")
+end
+
+local function ensureCandyCaneFarmAvoidZone()
+    local farmModel = findCandyCaneOwnedFarmModel()
+    if not farmModel then
+        candyCaneRuntime.farmDetourStatus = "Owned farm model not found"
+        return false
+    end
+
+    if candyCaneFarmAvoidZone and candyCaneFarmAvoidZone.Parent
+        and candyCaneFarmAvoidModel == farmModel then
+        return true
+    end
+
+    if candyCaneFarmAvoidZone then
+        pcall(function() candyCaneFarmAvoidZone:Destroy() end)
+        candyCaneFarmAvoidZone = nil
+    end
+
+    local oldZone = workspace:FindFirstChild("__GAG_CandyCaneFarmAvoidZone")
+    if oldZone then
+        pcall(function() oldZone:Destroy() end)
+    end
+
+    local ok, boxCFrame, boxSize = pcall(function()
+        return farmModel:GetBoundingBox()
+    end)
+    if not ok or not boxCFrame or not boxSize then
+        candyCaneRuntime.farmDetourStatus = "Farm bounds unavailable"
+        return false
+    end
+
+    local zone = Instance.new("Part")
+    zone.Name = "__GAG_CandyCaneFarmAvoidZone"
+    zone.Anchored = true
+    zone.CanCollide = false
+    zone.CanTouch = false
+    zone.CanQuery = false
+    zone.CastShadow = false
+    zone.Transparency = 1
+    zone.Size = Vector3.new(
+        math.max(boxSize.X + 16, 32),
+        math.max(boxSize.Y + 24, 36),
+        math.max(boxSize.Z + 16, 32)
+    )
+    zone.CFrame = boxCFrame
+
+    local modifier = Instance.new("PathfindingModifier")
+    modifier.Label = CANDY_CANE_FARM_AVOID_LABEL
+    modifier.PassThrough = false
+    modifier.Parent = zone
+
+    local parentOK = pcall(function()
+        zone.Parent = workspace
+    end)
+    if not parentOK or not zone.Parent then
+        pcall(function() zone:Destroy() end)
+        candyCaneRuntime.farmDetourStatus = "Farm detour zone could not be created"
+        return false
+    end
+
+    candyCaneFarmAvoidZone = zone
+    candyCaneFarmAvoidModel = farmModel
+    candyCaneRuntime.farmDetourStatus = "Owned farm marked high-cost; routes should detour outside"
+    return true
+end
+
+-- Remove the local pathfinding hint when the hub is stopped/reloaded.
+task.spawn(function()
+    while state.alive and gui.Parent do
+        task.wait(1)
+    end
+    if candyCaneFarmAvoidZone then
+        pcall(function() candyCaneFarmAvoidZone:Destroy() end)
+        candyCaneFarmAvoidZone = nil
+        candyCaneFarmAvoidModel = nil
+    end
+end)
 
 -- Pathfinding-based Candy Cane Auto Walk. The Humanoid follows NavMesh
 -- waypoints using MoveTo; no physics impulse, vertical boost, PivotTo, or teleport.
@@ -2257,6 +2363,8 @@ local function moveCandyCaneCharacter(
     local function finish(success, message, wasRetargeted)
         pcall(function() humanoid:MoveTo(root.Position) end)
         clearCandyCaneRouteVisuals()
+        candyCaneRuntime.routeLocked = false
+        candyCaneRuntime.routeLockTarget = "None"
         restoreCandyCaneWalkSpeed()
         if success then
             candyCaneRuntime.lastNavigationStatus = "Reached pickup proximity"
@@ -2287,11 +2395,8 @@ local function moveCandyCaneCharacter(
         return true, nil
     end
     local function shouldSwitchTarget()
-        if type(shouldRetarget) ~= "function" then return false, nil end
-        local ok, switch, reason = pcall(shouldRetarget)
-        if ok and switch then
-            return true, tostring(reason or "A better-timed target appeared")
-        end
+        -- Commit to this cane until arrival, expiry, or a genuine navigation
+        -- failure. Newly detected canes stay queued for the next route.
         return false, nil
     end
     local function refreshSpeed()
@@ -2314,7 +2419,10 @@ local function moveCandyCaneCharacter(
 
     if insidePickupRange() then return finish(true, "Already inside official pickup proximity") end
 
+    candyCaneRuntime.routeLocked = true
+    candyCaneRuntime.routeLockTarget = tostring(candyCaneRuntime.lastNavigationTarget or "Selected cane")
     candyCaneRuntime.lastNavigationStatus = "Computing route"
+    ensureCandyCaneFarmAvoidZone()
     local lastReason = "No navigable route"
     local maxReplans = 3
     for planAttempt = 1, maxReplans do
@@ -2326,11 +2434,14 @@ local function moveCandyCaneCharacter(
         local path
         local pathOK, pathError = pcall(function()
             path = game:GetService("PathfindingService"):CreatePath({
-                AgentRadius = 1.6,
+                AgentRadius = 2.4,
                 AgentHeight = 5,
                 AgentCanJump = true,
                 AgentCanClimb = true,
-                WaypointSpacing = 4,
+                WaypointSpacing = 3,
+                Costs = {
+                    [CANDY_CANE_FARM_AVOID_LABEL] = CANDY_CANE_FARM_AVOID_COST,
+                },
             })
             path:ComputeAsync(root.Position, targetPosition)
         end)
