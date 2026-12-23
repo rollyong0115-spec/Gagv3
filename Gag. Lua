@@ -2118,6 +2118,12 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
         end
         if bestIndex and bestGap <= matchRadius then
             matchedDrops[bestIndex] = true
+            local visualMarker = "__visualSeen:" .. tostring(bestIndex)
+            candyCaneRuntime.visitedTargets[visualMarker] = true
+            local priorAttempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
+            if priorAttempts > 0 and priorAttempts < 99 then
+                candyCaneRuntime.visitedTargets[target.key] = 0
+            end
             target.dropIndex = bestIndex
             target.key = tostring(candyCaneData.rainId) .. ":drop:" .. tostring(bestIndex)
             target.name = "Candy Cane #" .. tostring(bestIndex)
@@ -2142,12 +2148,17 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
         return targets
     end
 
-    -- IMPORTANT: RainData is not only a fallback for a missing visuals folder.
-    -- The folder can exist while containing only a few replicated models.
-    -- Merge every still-live numbered drop so valid canes are not ignored.
+    -- RainData is a short replication bridge, not a replacement for a real
+    -- cane model. Once a live model has been seen, never resurrect its index
+    -- as a ghost after that model disappears.
     local eventFolder = findCandyCaneRainDataObject()
+    local replicationGrace = math.min(lifetime, 12)
     for index, drop in ipairs(drops) do
-        if type(drop) == "table" and not matchedDrops[index] then
+        if type(drop) == "table"
+            and not matchedDrops[index]
+            and not candyCaneRuntime.visitedTargets[
+                "__visualSeen:" .. tostring(index)
+            ] then
             local dropAt = tonumber(drop[1])
             local x = tonumber(drop[2])
             local z = tonumber(drop[3])
@@ -2156,8 +2167,9 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                 and (tonumber(candyCaneRuntime.visitedTargets[key]) or 0) or 0
 
             if dropAt and x and z
-                and attempts < 99
-                and serverNow <= dropAt + fallTime + lifetime
+                and attempts < 2
+                and serverNow >= dropAt - 0.75
+                and serverNow <= dropAt + fallTime + replicationGrace
                 and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= 1200 then
 
                 local nearbyLive = false
