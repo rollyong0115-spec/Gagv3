@@ -2605,6 +2605,11 @@ local function startCandyCaneCollector()
     candyCaneRuntime.directPursuitAttempts = 0
     candyCaneRuntime.directPursuitSuccesses = 0
     candyCaneRuntime.directPursuitFailures = 0
+    candyCaneRuntime.lastNavigationFailure = "None"
+    candyCaneRuntime.lastNavigationStatus = "Starting"
+    candyCaneRuntime.lastNavigationTarget = "None"
+    candyCaneRuntime.lastNavigationWaypoint = "None"
+    candyCaneRuntime.lastNavigationPathStatus = "Not computed"
     candyCaneRuntime.missedCollectionWindows = 0
     candyCaneRuntime.lastMissedDropIndex = nil
     candyCaneRuntime.collectionBaseline = tonumber(candyCaneData.rainCollected) or 0
