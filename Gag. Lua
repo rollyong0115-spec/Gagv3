@@ -689,6 +689,7 @@ do
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
 addToggle("autoCandyCaneChase", "Candy Cane Chase (GPS Path)", "Scans falling and grounded canes; prioritizes nearest landed target and follows smooth GPS waypoints.")
+addToggle("candyCaneTweenMovement", "Tween Movement (Smooth)", "Smoothly interpolates along GPS waypoints; keeps obstacle detours and does not tween directly through the map.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 -- Adaptive Auto Walk speeds. Normal keeps the proven baseline; urgent targets
@@ -1783,6 +1784,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Last navigation failure: " .. tostring(candyCaneRuntime.lastNavigationFailure),
         "Route lock: " .. (candyCaneRuntime.routeLocked and ("ON | " .. tostring(candyCaneRuntime.routeLockTarget)) or "OFF")
             .. " | Farm detour: " .. tostring(candyCaneRuntime.farmDetourStatus),
+        "Tween movement: " .. (state.switches.candyCaneTweenMovement and "ON" or "OFF")
+            .. " | GPS waypoint interpolation; jump waypoints use Humanoid movement",
         "Missed fall windows: " .. tostring(candyCaneRuntime.missedCollectionWindows)
             .. " | Last missed index: " .. tostring(candyCaneRuntime.lastMissedDropIndex or "None"),
         "RainCollected baseline: " .. tostring(candyCaneRuntime.collectionBaseline or 0),
@@ -1791,7 +1794,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
             .. " | Applied WalkSpeed: " .. tostring(candyCaneRuntime.activeSpeed or "none"),
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
-        "Auto Walk route: nearest grounded cane first; route locked until arrival/failure; farm high-cost detour; PathfindingService GPS waypoints; original RainData index retained; official pickup only",
+        "Auto Walk route: nearest grounded cane first; route lock; farm high-cost detour; GPS waypoints with optional Tween interpolation; original RainData index retained; official pickup only",
         "Official pickup window: final 25% of FallTime; Lifetime is visual cleanup only | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -2496,71 +2499,143 @@ local function moveCandyCaneCharacter(
                     local lastProgressPosition = root.Position
                     local lastProgressAt = os.clock()
                     local reachedWaypoint = false
-                    local moveReissued = false
-                    local moveFinished = false
-                    local moveReached = false
-                    local moveConnection
-                    pcall(function()
-                        moveConnection = humanoid.MoveToFinished:Connect(function(reached)
-                            moveFinished = true
-                            moveReached = reached == true
-                        end)
-                    end)
+                    local useTweenWaypoint = state.switches.candyCaneTweenMovement == true
+                        and waypoint.Action ~= Enum.PathWaypointAction.Jump
                     candyCaneRuntime.lastNavigationWaypoint =
                         tostring(waypointIndex) .. "/" .. tostring(#waypoints)
-                    pcall(function() humanoid:MoveTo(destination) end)
 
-                    while os.clock() < waypointDeadline and not moveFinished do
-                        valid, invalidReason = checkTargetValidity()
-                        if not valid then
-                            if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return finish(false, invalidReason)
+                    if useTweenWaypoint then
+                        -- Smoothly tween only to the next safe GPS waypoint.
+                        -- This preserves the path around fences/farm plots instead
+                        -- of tweening directly from the player to the cane.
+                        local TweenService = game:GetService("TweenService")
+                        local direction = destination - root.Position
+                        local horizontalDirection = Vector3.new(direction.X, 0, direction.Z)
+                        local targetCFrame
+                        if horizontalDirection.Magnitude > 0.05 then
+                            targetCFrame = CFrame.lookAt(
+                                destination,
+                                destination + horizontalDirection.Unit
+                            )
+                        else
+                            targetCFrame = CFrame.new(destination) * root.CFrame.Rotation
                         end
-                        if insidePickupRange() then
-                            reachedWaypoint = true
-                            break
-                        end
-                        local switch, switchReason = shouldSwitchTarget()
-                        if switch then
-                            if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return finish(false, switchReason, true)
-                        end
-                        if blocked then
-                            lastReason = "Path blocked at waypoint " .. tostring(waypointIndex)
-                            replanNeeded = true
-                            break
-                        end
-                        local remaining = (root.Position - destination).Magnitude
-                        if remaining <= 2.8 then
-                            reachedWaypoint = true
-                            break
-                        end
-                        local now = os.clock()
-                        if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
-                            lastProgressPosition = root.Position
-                            lastProgressAt = now
-                        elseif now - lastProgressAt >= 1.8 then
-                            -- Reissue once. If the character still does not move,
-                            -- abandon this route and compute a new one.
-                            if not moveReissued then
-                                moveReissued = true
-                                pcall(function() humanoid:MoveTo(destination) end)
-                                lastProgressAt = now
-                                lastProgressPosition = root.Position
-                            else
-                                lastReason = "Character did not advance toward waypoint "
+                        local tweenDuration = math.clamp(
+                            distanceToWaypoint / math.max(currentSpeed, 24),
+                            0.06,
+                            1.8
+                        )
+                        local tweenObject = TweenService:Create(
+                            root,
+                            TweenInfo.new(tweenDuration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+                            {CFrame = targetCFrame}
+                        )
+                        local tweenDeadline = os.clock() + tweenDuration + 0.8
+                        tweenObject:Play()
+
+                        while tweenObject.PlaybackState == Enum.PlaybackState.Playing
+                            and os.clock() < tweenDeadline do
+                            valid, invalidReason = checkTargetValidity()
+                            if not valid then
+                                pcall(function() tweenObject:Cancel() end)
+                                pcall(function() tweenObject:Destroy() end)
+                                if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
+                                return finish(false, invalidReason)
+                            end
+                            if insidePickupRange() then
+                                reachedWaypoint = true
+                                pcall(function() tweenObject:Cancel() end)
+                                break
+                            end
+                            if blocked then
+                                lastReason = "Path blocked during Tween at waypoint "
                                     .. tostring(waypointIndex)
+                                replanNeeded = true
+                                pcall(function() tweenObject:Cancel() end)
+                                break
+                            end
+                            task.wait(0.03)
+                        end
+
+                        if tweenObject.PlaybackState == Enum.PlaybackState.Completed
+                            and (root.Position - destination).Magnitude <= 3.2 then
+                            reachedWaypoint = true
+                        end
+                        pcall(function() tweenObject:Destroy() end)
+                        if not reachedWaypoint and not replanNeeded then
+                            lastReason = "Tween waypoint did not finish; remaining "
+                                .. string.format("%.1f", (root.Position - destination).Magnitude)
+                                .. " studs"
+                            replanNeeded = true
+                        end
+                    else
+                        -- Jump waypoints and the default mode use normal Humanoid movement.
+                        local moveReissued = false
+                        local moveFinished = false
+                        local moveReached = false
+                        local moveConnection
+                        local lastProgressPosition = root.Position
+                        local lastProgressAt = os.clock()
+                        pcall(function()
+                            moveConnection = humanoid.MoveToFinished:Connect(function(reached)
+                                moveFinished = true
+                                moveReached = reached == true
+                            end)
+                        end)
+                        pcall(function() humanoid:MoveTo(destination) end)
+
+                        while os.clock() < waypointDeadline and not moveFinished do
+                            valid, invalidReason = checkTargetValidity()
+                            if not valid then
+                                if moveConnection then pcall(function() moveConnection:Disconnect() end) end
+                                if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
+                                return finish(false, invalidReason)
+                            end
+                            if insidePickupRange() then
+                                reachedWaypoint = true
+                                break
+                            end
+                            local switch, switchReason = shouldSwitchTarget()
+                            if switch then
+                                if moveConnection then pcall(function() moveConnection:Disconnect() end) end
+                                if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
+                                return finish(false, switchReason, true)
+                            end
+                            if blocked then
+                                lastReason = "Path blocked at waypoint " .. tostring(waypointIndex)
                                 replanNeeded = true
                                 break
                             end
+                            local remaining = (root.Position - destination).Magnitude
+                            if remaining <= 2.8 then
+                                reachedWaypoint = true
+                                break
+                            end
+                            local now = os.clock()
+                            if (root.Position - lastProgressPosition).Magnitude >= 0.75 then
+                                lastProgressPosition = root.Position
+                                lastProgressAt = now
+                            elseif now - lastProgressAt >= 1.8 then
+                                if not moveReissued then
+                                    moveReissued = true
+                                    pcall(function() humanoid:MoveTo(destination) end)
+                                    lastProgressAt = now
+                                    lastProgressPosition = root.Position
+                                else
+                                    lastReason = "Character did not advance toward waypoint "
+                                        .. tostring(waypointIndex)
+                                    replanNeeded = true
+                                    break
+                                end
+                            end
+                            task.wait(0.05)
                         end
-                        task.wait(0.05)
-                    end
-                    if moveConnection then
-                        pcall(function() moveConnection:Disconnect() end)
-                    end
-                    if moveFinished and moveReached then
-                        reachedWaypoint = true
+                        if moveConnection then
+                            pcall(function() moveConnection:Disconnect() end)
+                        end
+                        if moveFinished and moveReached then
+                            reachedWaypoint = true
+                        end
                     end
 
                     if not reachedWaypoint then
