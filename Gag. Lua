@@ -1795,7 +1795,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Urgent speed activations: " .. tostring(candyCaneRuntime.urgentSpeedActivations)
             .. " | Approach slowdowns: " .. tostring(candyCaneRuntime.approachSpeedTransitions),
         "Auto Walk route: nearest grounded cane first; route lock; farm high-cost detour; GPS waypoints with optional Tween interpolation; original RainData index retained; official pickup only",
-        "Official pickup window: final 25% of FallTime; Lifetime is visual cleanup only | proximity: 6 horizontal / 8 vertical studs",
+        "Official pickup: opens during final 25% of FallTime; remains collectible after landing until Lifetime expires | proximity: 6 horizontal / 8 vertical studs",
         "Collection method: official controller proximity pickup; no manual duplicate Collect request",
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
         "Last Effect: " .. tostring(candyCaneData.lastEffect),
@@ -2142,7 +2142,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if matchedDropAt then
                 target.collectOpensAt = matchedDropAt
                     + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION
-                target.collectClosesAt = matchedDropAt + fallTime
+                target.collectClosesAt = matchedDropAt + fallTime + lifetime
                 target.expiresAt = matchedDropAt + fallTime + lifetime
                 target.stage = target.grounded and "GROUND" or "FALLING"
             end
@@ -2206,7 +2206,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                             dropIndex = index,
                             collectOpensAt = dropAt
                                 + fallTime * CANDY_CANE_COLLECT_OPEN_FRACTION,
-                            collectClosesAt = dropAt + fallTime,
+                            collectClosesAt = dropAt + fallTime + lifetime,
                             expiresAt = dropAt + fallTime + lifetime,
                             grounded = serverNow >= dropAt + fallTime,
                             stage = serverNow >= dropAt + fallTime and "GROUND" or "FALLING",
@@ -2890,8 +2890,8 @@ local function startCandyCaneCollector()
                             local horizontalDistance = math.sqrt(dx * dx + dz * dz)
                             local verticalDistance = math.abs(target.position.Y - root.Position.Y)
 
-                            -- Lifetime, not FallTime, determines whether a landed cane
-                            -- is still available. Estimate arrival before that lifetime ends.
+                            -- The final 25% of FallTime opens collection; the landed cane then
+                            -- remains collectible for Lifetime. Estimate arrival before expiry.
                             local travelSeconds = horizontalDistance <= CANDY_CANE_COLLECT_RADIUS
                                 and 0
                                 or (horizontalDistance
@@ -2968,6 +2968,13 @@ local function startCandyCaneCollector()
                 end
                 if not currentFresh then
                     return true, "Current cane disappeared or expired; choosing a fresh target."
+                end
+
+                -- Once a grounded cane is selected, keep the route locked to it.
+                -- Do not abandon it merely because another live cane appears closer;
+                -- retry/confirm this pickup until server confirmation or true expiry.
+                if currentFresh.grounded == true then
+                    return false
                 end
 
                 -- Drop indices identify the server pickup; they do not dictate
