@@ -20,12 +20,15 @@ local UIS = game:GetService("UserInputService")
 local HttpService = game:GetService("HttpService")
 local VirtualUser = game:GetService("VirtualUser")
 local player = Players.LocalPlayer
-local playerGui = player:WaitForChild("PlayerGui")
-local events = RS:WaitForChild("GameEvents", 12)
-if not events then
-    warn("[GAG Christmas Hub] GameEvents not found.")
+if not player then
+    warn("[GAG Christmas Hub] LocalPlayer is not available in this execution context.")
     return
 end
+local playerGui = player:WaitForChild("PlayerGui")
+-- Do not block the entire UI startup on GameEvents replication. Some mobile
+-- executor sessions reach this script before the game has finished replicating
+-- its event folder; the interface should still appear while we wait.
+local events = RS:FindFirstChild("GameEvents")
 
 local env = _G
 pcall(function()
@@ -4398,6 +4401,29 @@ local function summarizeDataStreamShape(value)
     end
     candyCaneData.lastDataStreamKeys = #sampleKeys > 0 and table.concat(sampleKeys, " | ") or "No string keys in first records"
     return "arg3=table{" .. table.concat(parts, ";") .. (count >= 8 and ";…" or "") .. "}"
+end
+
+-- Resolve GameEvents after the UI has been constructed. Keep a harmless
+-- empty Folder fallback so a slow/missing replication path cannot abort the
+-- script before the UI appears. If the real folder arrives later, replace it.
+if not events then
+    events = RS:WaitForChild("GameEvents", 30)
+end
+if not events then
+    warn("[GAG Christmas Hub] GameEvents is still unavailable; UI will open in diagnostic mode.")
+    events = Instance.new("Folder")
+    events.Name = "GAG_EventsPending"
+    task.spawn(function()
+        while state.alive and gui.Parent do
+            local replicatedEvents = RS:FindFirstChild("GameEvents")
+            if replicatedEvents then
+                events = replicatedEvents
+                log("GameEvents replication detected; remote features are ready.")
+                break
+            end
+            task.wait(2)
+        end
+    end)
 end
 
 local candyCaneDataStream = events:FindFirstChild("DataStream")
