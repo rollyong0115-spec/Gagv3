@@ -634,6 +634,143 @@ addToggle("jingleNeonReindeerStake", "Neon Reindeer Stake", "Jingle Bells Shop |
 addToggle("jinglePeppermint", "Peppermint Fence", "Jingle Bells Shop | 1,000 Jingle Bells | stock-triggered", eventShopPanel)
 addToggle("jingleChristmasSprinkler", "Christmas Sprinkler", "Jingle Bells Shop | stock-triggered", eventShopPanel)
 
+ 
+-- Cobalt-captured event shop requests. These are manual one-press actions:
+-- the capture confirms the exact item/shop argument order, but not each shop's
+-- live UI stock structure or whether the server accepted every purchase.
+section("CAPTURED EVENT ITEMS | Cobalt-verified")
+local capturedEventShopPanel = shopCategory("CAPTURED EVENT ITEMS", false)
+hint("One request per button press. Server acceptance and current stock must be checked in-game.", 38).Parent = capturedEventShopPanel
+
+local capturedEventShopStatus = hint("CAPTURED SHOP STATUS | Ready", 34)
+capturedEventShopStatus.Parent = capturedEventShopPanel
+
+local capturedEventShopItems = {
+    {name = "Lunar Lily", shop = "Moon Coin Shop"},
+    {name = "Christmas Firework", shop = "Santa's Stash"},
+    {name = "Turnip", shop = "Fall Market Seed Shop"},
+    {name = "Wraproot", shop = "Anubis Coin Shop"},
+    {name = "Anubis Seed Pack", shop = "Anubis Coin Shop"},
+    {name = "Papyrus", shop = "Anubis Coin Shop"},
+}
+local capturedEventShopLastRequest = {}
+local capturedEventShopBusy = {}
+
+for _, entry in ipairs(capturedEventShopItems) do
+    local buyButton = button(
+        capturedEventShopPanel,
+        "BUY ONCE  |  " .. entry.name .. "  [" .. entry.shop .. "]",
+        UDim2.fromOffset(0, 0),
+        UDim2.new(1, -5, 0, 30),
+        colors.tile
+    )
+    buyButton.TextSize = 9
+    connect(buyButton.MouseButton1Click, function()
+        if not state.alive then return end
+        local key = entry.shop .. "/" .. entry.name
+        local now = os.clock()
+        if capturedEventShopBusy[key] then
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Request already running: " .. entry.name
+            return
+        end
+        if now - (capturedEventShopLastRequest[key] or 0) < 2 then
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Cooldown active: " .. entry.name
+            return
+        end
+
+        capturedEventShopBusy[key] = true
+        capturedEventShopLastRequest[key] = now
+        local ok = fireRemote("BuyEventShopStock", entry.name, entry.shop)
+        capturedEventShopBusy[key] = nil
+        if ok then
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Request sent: "
+                .. entry.name .. " | " .. entry.shop .. " | server acceptance unconfirmed"
+            log("Captured event shop request sent: " .. entry.name .. " | " .. entry.shop
+                .. " | verify stock/currency/inventory in-game.")
+        else
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Remote unavailable: " .. entry.name
+            log("Captured event shop request unavailable: BuyEventShopStock remote not found.")
+        end
+    end)
+end
+
+-- The Wasp Wave capture showed GetState() and RequestStart(), both with no
+-- arguments. Keep these as user-triggered probes until the return-state schema
+-- is captured; do not imitate the log's repeated RequestStart traffic.
+section("WASP WAVE SURVIVAL")
+local waspWaveStatus = hint("WASP WAVE | State not queried", 44)
+local waspWaveStartBusy = false
+local waspWaveStateBusy = false
+local waspWaveLastStart = 0
+
+local function formatWaspWaveResult(value)
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(value)
+    end)
+    if ok then
+        return string.sub(encoded, 1, 420)
+    end
+    return tostring(value)
+end
+
+local waspWaveStateButton = button(
+    content,
+    "QUERY WASP WAVE STATE",
+    UDim2.fromOffset(0, 0),
+    UDim2.new(1, -5, 0, 30),
+    colors.tile
+)
+waspWaveStateButton.TextSize = 10
+connect(waspWaveStateButton.MouseButton1Click, function()
+    if waspWaveStateBusy then return end
+    local remote = findRemote("WaspWaveSurvival/GetState")
+    if not remote or not remote:IsA("RemoteFunction") then
+        waspWaveStatus.Text = "WASP WAVE | GetState RemoteFunction not found"
+        return
+    end
+    waspWaveStateBusy = true
+    waspWaveStatus.Text = "WASP WAVE | Querying state..."
+    local ok, result = pcall(function()
+        return remote:InvokeServer()
+    end)
+    waspWaveStateBusy = false
+    waspWaveStatus.Text = ok
+        and ("WASP WAVE | GetState response: " .. formatWaspWaveResult(result))
+        or ("WASP WAVE | GetState error: " .. tostring(result))
+end)
+
+local waspWaveStartButton = button(
+    content,
+    "REQUEST WASP WAVE START (MANUAL)",
+    UDim2.fromOffset(0, 0),
+    UDim2.new(1, -5, 0, 30),
+    colors.accent
+)
+waspWaveStartButton.TextSize = 10
+connect(waspWaveStartButton.MouseButton1Click, function()
+    if waspWaveStartBusy then return end
+    local now = os.clock()
+    if now - waspWaveLastStart < 12 then
+        waspWaveStatus.Text = "WASP WAVE | Start cooldown active; wait before another request."
+        return
+    end
+    local remote = findRemote("WaspWaveSurvival/RequestStart")
+    if not remote or not remote:IsA("RemoteFunction") then
+        waspWaveStatus.Text = "WASP WAVE | RequestStart RemoteFunction not found"
+        return
+    end
+    waspWaveStartBusy = true
+    waspWaveLastStart = now
+    waspWaveStatus.Text = "WASP WAVE | Sending one start request..."
+    local ok, result = pcall(function()
+        return remote:InvokeServer()
+    end)
+    waspWaveStartBusy = false
+    waspWaveStatus.Text = ok
+        and ("WASP WAVE | Start response: " .. formatWaspWaveResult(result))
+        or ("WASP WAVE | Start error: " .. tostring(result))
+end)
+
 section("TINSEL THE ELF")
 addToggle("christmasPlantCollect", "Auto Collect Gift Plants", "Keeps collecting ripe crops after gift submission; pauses when your backpack is full.")
 addToggle("christmasGiftSubmit", "Auto Submit Gifts", "Attempts SubmitAll every 1 minute while enabled.")
