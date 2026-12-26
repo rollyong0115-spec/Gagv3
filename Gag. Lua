@@ -657,9 +657,10 @@ local capturedEventShopLastRequest = {}
 local capturedEventShopBusy = {}
 
 for _, entry in ipairs(capturedEventShopItems) do
+    local item = entry
     local buyButton = button(
         capturedEventShopPanel,
-        "BUY ONCE  |  " .. entry.name .. "  [" .. entry.shop .. "]",
+        "BUY ONCE  |  " .. item.name .. "  [" .. item.shop .. "]",
         UDim2.fromOffset(0, 0),
         UDim2.new(1, -5, 0, 30),
         colors.tile
@@ -667,28 +668,28 @@ for _, entry in ipairs(capturedEventShopItems) do
     buyButton.TextSize = 9
     connect(buyButton.MouseButton1Click, function()
         if not state.alive then return end
-        local key = entry.shop .. "/" .. entry.name
+        local key = item.shop .. "/" .. item.name
         local now = os.clock()
         if capturedEventShopBusy[key] then
-            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Request already running: " .. entry.name
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Request already running: " .. item.name
             return
         end
         if now - (capturedEventShopLastRequest[key] or 0) < 2 then
-            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Cooldown active: " .. entry.name
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Cooldown active: " .. item.name
             return
         end
 
         capturedEventShopBusy[key] = true
         capturedEventShopLastRequest[key] = now
-        local ok = fireRemote("BuyEventShopStock", entry.name, entry.shop)
+        local ok = fireRemote("BuyEventShopStock", item.name, item.shop)
         capturedEventShopBusy[key] = nil
         if ok then
             capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Request sent: "
-                .. entry.name .. " | " .. entry.shop .. " | server acceptance unconfirmed"
-            log("Captured event shop request sent: " .. entry.name .. " | " .. entry.shop
+                .. item.name .. " | " .. item.shop .. " | server acceptance unconfirmed"
+            log("Captured event shop request sent: " .. item.name .. " | " .. item.shop
                 .. " | verify stock/currency/inventory in-game.")
         else
-            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Remote unavailable: " .. entry.name
+            capturedEventShopStatus.Text = "CAPTURED SHOP STATUS | Remote unavailable: " .. item.name
             log("Captured event shop request unavailable: BuyEventShopStock remote not found.")
         end
     end)
