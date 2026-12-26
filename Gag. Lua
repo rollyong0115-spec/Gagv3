@@ -1261,22 +1261,25 @@ local function startCandyCaneLiveTracking()
         end
     end
 
-    -- Existing explicitly named/tagged objects are accepted too. The visual
-    -- fallback is restricted to recently-added objects to avoid treating
-    -- ordinary red/pink map decorations as collectible items.
+    -- Seed only from the controller-owned visual folder. Scanning every
+    -- Workspace descendant here caused a second large traversal at rain start.
+    -- New objects are still observed by the global DescendantAdded listener.
     local scanOK, scanError = pcall(function()
-        for _, object in ipairs(workspace:GetDescendants()) do
-            registerCandyCaneLiveCandidate(object, false)
+        local visuals = workspace:FindFirstChild("CandyCaneChaseVisuals")
+        if visuals then
+            for _, object in ipairs(visuals:GetDescendants()) do
+                registerCandyCaneLiveCandidate(object, true)
+            end
         end
     end)
     if not scanOK then
-        candyCaneRuntime.diagnostic = "Live world scan error: " .. tostring(scanError)
+        candyCaneRuntime.diagnostic = "Live visual-folder scan error: " .. tostring(scanError)
     else
         local candidateCount = 0
         for _ in pairs(candyCaneLiveCandidates) do
             candidateCount += 1
         end
-        candyCaneRuntime.diagnostic = "Live spawn watcher ready | candidates: "
+        candyCaneRuntime.diagnostic = "Live visual-folder watcher ready | candidates: "
             .. tostring(candidateCount)
     end
 end
@@ -1810,8 +1813,9 @@ local function refreshCandyCaneLiveWorldSnapshot()
         .. " candidate(s) | " .. candyCaneData.lastWorldLiveUpdate
 end
 
--- Run one detailed Workspace/data scan per rain ID. Ongoing updates come from
--- the live watcher above, avoiding a costly full Workspace traversal every tick.
+-- Automatic event-start scan is deliberately targeted: seed from the
+-- controller-owned visual folder and the live spawn watcher. The full diagnostic
+-- Workspace scan remains available from the manual Scan button only.
 local function queueCandyCaneAutomaticWorldScan(reason)
     if not candyCaneData.active then return end
     local rainId = tostring(candyCaneData.rainId or "Unknown")
@@ -1819,7 +1823,7 @@ local function queueCandyCaneAutomaticWorldScan(reason)
     if candyCaneData.worldScanAutoRainId == rainId then return end
 
     candyCaneData.worldScanAutoRainId = rainId
-    candyCaneWorldStatus.Text = "WORLD SCAN | AUTO STARTING | " .. rainId
+    candyCaneWorldStatus.Text = "WORLD SCAN | TARGETED STARTING | " .. rainId
     task.spawn(function()
         task.wait(0.2)
         if not state.alive or not gui.Parent or not candyCaneData.active
@@ -1827,13 +1831,25 @@ local function queueCandyCaneAutomaticWorldScan(reason)
             return
         end
 
-        local ok, result = pcall(scanCandyCaneWorldObjects)
+        local ok, result = pcall(function()
+            startCandyCaneLiveTracking()
+            candyCaneData.lastWorldScan = os.date("%H:%M:%S")
+            candyCaneData.worldReportBase = table.concat({
+                "========== AUTOMATIC CANDY CANE CHASE SCAN ==========",
+                "Mode: Targeted CandyCaneChaseVisuals scan + live spawn watcher",
+                "Reason: " .. tostring(reason or "Rain started"),
+                "Rain ID: " .. rainId,
+                "RainData drops: " .. tostring(candyCaneData.rainDataDropCount),
+                "Full Workspace diagnostic scan is available manually.",
+                "======================================================",
+            }, "\n")
+            refreshCandyCaneLiveWorldSnapshot()
+            return candyCaneData.worldReport
+        end)
         if not ok then
             candyCaneData.lastWorldScan = os.date("%H:%M:%S")
             candyCaneWorldStatus.Text = "WORLD SCAN | AUTO ERROR | " .. tostring(result)
-            candyCaneData.worldReport = "Automatic world scan failed: " .. tostring(result)
-        else
-            refreshCandyCaneLiveWorldSnapshot()
+            candyCaneData.worldReport = "Automatic targeted world scan failed: " .. tostring(result)
         end
     end)
 end
@@ -4183,6 +4199,10 @@ end
 -- The real controller reads Phase and RainData from this event folder.
 -- Effect("RainStarted") remains the primary signal; this attribute watcher is
 -- a fallback for missed/late effects and also supplies exact drop coordinates.
+-- RainData is unchanged for most of a rain, so cache its decoded table instead
+-- of JSON-decoding the same string on every 0.5-second sync tick.
+local cachedCandyCaneRainDataRaw = nil
+local cachedCandyCaneRainDataDecoded = nil
 local function syncCandyCaneEventState()
     local eventFolder = findCandyCaneRainDataObject()
     if not eventFolder then return end
@@ -4202,8 +4222,14 @@ local function syncCandyCaneEventState()
         candyCaneLiveRainKey = nil
     end
     if type(raw) == "string" and raw ~= "" then
-        local ok, value = pcall(function() return HttpService:JSONDecode(raw) end)
-        if ok and type(value) == "table" then
+        if raw ~= cachedCandyCaneRainDataRaw then
+            cachedCandyCaneRainDataRaw = raw
+            local decodeOK, value = pcall(function() return HttpService:JSONDecode(raw) end)
+            cachedCandyCaneRainDataDecoded =
+                (decodeOK and type(value) == "table") and value or false
+        end
+        if type(cachedCandyCaneRainDataDecoded) == "table" then
+            local value = cachedCandyCaneRainDataDecoded
             decoded = value
             local drops = value.Drops or value.drops
             if type(drops) == "table" then
@@ -4243,6 +4269,9 @@ local function syncCandyCaneEventState()
                 end
             end
         end
+    elseif raw == nil or raw == "" then
+        cachedCandyCaneRainDataRaw = nil
+        cachedCandyCaneRainDataDecoded = nil
     end
 
     if phase == "Raining" then
