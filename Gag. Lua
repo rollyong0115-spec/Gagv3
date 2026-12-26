@@ -1861,7 +1861,7 @@ task.spawn(function()
         if candyCaneData.active then
             pcall(refreshCandyCaneLiveWorldSnapshot)
         end
-        task.wait(1.25)
+        task.wait(3)
     end
 end)
 
@@ -4305,7 +4305,7 @@ state.candyCaneSyncEventState = syncCandyCaneEventState
 task.spawn(function()
     while state.alive and gui.Parent do
         pcall(syncCandyCaneEventState)
-        task.wait(0.5)
+        task.wait(1)
     end
 end)
 
@@ -4960,16 +4960,21 @@ task.spawn(function()
     end
 end)
 
--- Independent local test worker: 1-second minimum interval, progress-change
--- deduplication, and explicit simulation-only status. No live event is called.
+-- Independent local test worker. It does no work while disabled; when enabled,
+-- progress is sampled once per second rather than five times per second.
+-- Simulation only: no live event request is sent.
 task.spawn(function()
     while state.alive and wonderWaterTestStatus and wonderWaterTestStatus.Parent do
-        local ok, err = pcall(updateWonderWaterTest, os.clock())
-        if not ok then
-            wonderWaterTestStatus.Text = "WONDER WATER TEST | Error: " .. tostring(err)
-            warn("[GAG Wonder Water Test] " .. tostring(err))
+        if state.switches.wonderWaterTest then
+            local ok, err = pcall(updateWonderWaterTest, os.clock())
+            if not ok then
+                wonderWaterTestStatus.Text = "WONDER WATER TEST | Error: " .. tostring(err)
+                warn("[GAG Wonder Water Test] " .. tostring(err))
+            end
+            task.wait(1)
+        else
+            task.wait(3)
         end
-        task.wait(0.2)
     end
 end)
 
