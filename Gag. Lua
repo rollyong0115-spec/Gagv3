@@ -831,8 +831,11 @@ do -- Build a Snowman: read-only event monitor until a verified build-action cap
 section("BUILD A SNOWMAN | EVENT MONITOR")
 local snowmanReportBox = hint(
     "SNOWMAN MONITOR | Not scanned yet. Scan to inspect the event folder, visible UI, and carried items. No requests are sent.",
-    116
+    184
 )
+snowmanReportBox.TextXAlignment = Enum.TextXAlignment.Left
+snowmanReportBox.TextYAlignment = Enum.TextYAlignment.Top
+snowmanReportBox.TextSize = 8
 local snowmanLastSignals = {}
 local snowmanFireDropConnection = nil
 local snowmanNotificationConnection = nil
@@ -990,7 +993,7 @@ local function scanSnowmanEvent()
     end
 
     table.insert(report, "")
-    table.insert(report, "=== OBSERVED REWARD SIGNALS SINCE HUB START ===")
+    table.insert(report, "=== OBSERVED REWARD SIGNALS SINCE FIRST SCAN ===")
     if #snowmanLastSignals == 0 then
         table.insert(report, "None observed. Scan does not replay earlier Cobalt events.")
     else
