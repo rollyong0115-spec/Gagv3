@@ -873,23 +873,73 @@ local function snowmanRecordSignal(kind, value)
     end
 end
 
+local snowmanControllerLoadError = "not attempted"
+local snowmanConfigLoadError = "not attempted"
+local snowmanControllerModulePath = "not found"
+local snowmanConfigModulePath = "not found"
+local snowmanControllerLoadAttempted = false
+local snowmanConfigLoadAttempted = false
+
 local function snowmanLoadModules()
     local modules = RS:FindFirstChild("Modules")
     local eventsModule = modules and modules:FindFirstChild("Events")
-    local snowmanModule = eventsModule and eventsModule:FindFirstChild("Christmas2026Event")
-        and eventsModule.Christmas2026Event:FindFirstChild("BuildSnowmanController")
-    local configModule = RS:FindFirstChild("Data")
-        and RS.Data:FindFirstChild("Events")
-        and RS.Data.Events:FindFirstChild("Christmas2026Event")
-        and RS.Data.Events.Christmas2026Event:FindFirstChild("BuildSnowmanConfig")
-    if snowmanModule and not snowmanController then
-        local ok, result = pcall(require, snowmanModule)
-        if ok then snowmanController = result end
+    local eventPackage = eventsModule and eventsModule:FindFirstChild("Christmas2026Event")
+    local snowmanModule = eventPackage and eventPackage:FindFirstChild("BuildSnowmanController")
+
+    local dataRoot = RS:FindFirstChild("Data")
+    local dataEvents = dataRoot and dataRoot:FindFirstChild("Events")
+    local configPackage = dataEvents and dataEvents:FindFirstChild("Christmas2026Event")
+    local configModule = configPackage and configPackage:FindFirstChild("BuildSnowmanConfig")
+
+    if snowmanModule then
+        pcall(function() snowmanControllerModulePath = snowmanModule:GetFullName() end)
+    else
+        snowmanControllerModulePath = "ReplicatedStorage.Modules.Events.Christmas2026Event.BuildSnowmanController (missing)"
     end
-    if configModule and not snowmanConfig then
-        local ok, result = pcall(require, configModule)
-        if ok then snowmanConfig = result end
+    if configModule then
+        pcall(function() snowmanConfigModulePath = configModule:GetFullName() end)
+    else
+        snowmanConfigModulePath = "ReplicatedStorage.Data.Events.Christmas2026Event.BuildSnowmanConfig (missing)"
     end
+
+    if snowmanModule and not snowmanController and not snowmanControllerLoadAttempted then
+        snowmanControllerLoadAttempted = true
+        if not snowmanModule:IsA("ModuleScript") then
+            snowmanControllerLoadError = "Found " .. snowmanModule.ClassName .. "; expected ModuleScript"
+        else
+            local ok, result = pcall(require, snowmanModule)
+            if ok and type(result) == "table" then
+                snowmanController = result
+                snowmanControllerLoadError = "loaded"
+            elseif ok then
+                snowmanControllerLoadError = "require returned " .. type(result) .. "; expected a table"
+            else
+                snowmanControllerLoadError = tostring(result)
+            end
+        end
+    elseif not snowmanModule then
+        snowmanControllerLoadError = "module not replicated at expected path"
+    end
+
+    if configModule and not snowmanConfig and not snowmanConfigLoadAttempted then
+        snowmanConfigLoadAttempted = true
+        if not configModule:IsA("ModuleScript") then
+            snowmanConfigLoadError = "Found " .. configModule.ClassName .. "; expected ModuleScript"
+        else
+            local ok, result = pcall(require, configModule)
+            if ok and type(result) == "table" then
+                snowmanConfig = result
+                snowmanConfigLoadError = "loaded"
+            elseif ok then
+                snowmanConfigLoadError = "require returned " .. type(result) .. "; expected a table"
+            else
+                snowmanConfigLoadError = tostring(result)
+            end
+        end
+    elseif not configModule then
+        snowmanConfigLoadError = "module not replicated at expected path"
+    end
+
     return snowmanController ~= nil, snowmanConfig ~= nil
 end
 
@@ -916,35 +966,85 @@ local function snowmanAttachObservers()
     end
 end
 
+local snowmanDataService = nil
+local snowmanDataServiceAttempted = false
+local snowmanDataError = "not attempted"
+
 local function snowmanGetDataProgress()
-    local dataModule = RS:FindFirstChild("Modules")
-        and RS.Modules:FindFirstChild("DataService")
-    if not dataModule then return nil end
-    local ok, service = pcall(require, dataModule)
-    if not ok or type(service) ~= "table" or type(service.GetData) ~= "function" then
+    local modules = RS:FindFirstChild("Modules")
+    local dataModule = modules and modules:FindFirstChild("DataService")
+    if not dataModule then
+        snowmanDataError = "ReplicatedStorage.Modules.DataService not found"
         return nil
     end
-    local dataOk, data = pcall(function() return service:GetData() end)
-    if not dataOk or type(data) ~= "table" then return nil end
+
+    if not snowmanDataService and not snowmanDataServiceAttempted then
+        snowmanDataServiceAttempted = true
+        if not dataModule:IsA("ModuleScript") then
+            snowmanDataError = "DataService is " .. dataModule.ClassName .. ", not ModuleScript"
+            return nil
+        end
+        local ok, service = pcall(require, dataModule)
+        if not ok then
+            snowmanDataError = "DataService require failed: " .. tostring(service)
+            return nil
+        end
+        if type(service) ~= "table" or type(service.GetData) ~= "function" then
+            snowmanDataError = "DataService require did not return a table with GetData()"
+            return nil
+        end
+        snowmanDataService = service
+    end
+
+    if not snowmanDataService then return nil end
+    local dataOk, data = pcall(function() return snowmanDataService:GetData() end)
+    if not dataOk then
+        snowmanDataError = "GetData() failed: " .. tostring(data)
+        return nil
+    end
+    if type(data) ~= "table" then
+        snowmanDataError = "GetData() returned " .. type(data) .. ", not a table"
+        return nil
+    end
+
     local christmas = data.Christmas2026Event
-    return type(christmas) == "table" and christmas.BuildSnowman or nil
+    if type(christmas) ~= "table" or type(christmas.BuildSnowman) ~= "table" then
+        snowmanDataError = "Player data has no Christmas2026Event.BuildSnowman table yet"
+        return nil
+    end
+    snowmanDataError = "loaded"
+    return christmas.BuildSnowman
+end
+
+local function snowmanNormalizeItemName(value)
+    local name = string.lower(tostring(value or ""))
+    name = name:gsub("%s*%b[]", "")
+    name = name:gsub("%s+[xX]%s*%d+$", "")
+    name = name:gsub("%s+", " ")
+    return (name:match("^%s*(.-)%s*$") or name)
 end
 
 local function snowmanInventoryCounts()
     local counts = {}
+    local scannedInstances = 0
+    local skippedSeedEntries = 0
     local backpack = player:FindFirstChildOfClass("Backpack")
     local containers = {backpack, player.Character}
+
     for _, container in ipairs(containers) do
-        if container then
+        if container and snowmanConfig and type(snowmanConfig.MATERIALS) == "table" then
             for _, item in ipairs(container:GetChildren()) do
-                local itemName = string.lower(tostring(item.Name or ""))
-                if snowmanConfig and type(snowmanConfig.MATERIALS) == "table" then
+                scannedInstances += 1
+                local itemName = snowmanNormalizeItemName(item.Name)
+                if itemName:find("seed", 1, true) then
+                    skippedSeedEntries += 1
+                else
                     for _, material in ipairs(snowmanConfig.MATERIALS) do
                         local id = tostring(material.Id or "Unknown")
                         counts[id] = counts[id] or 0
                         for _, alias in ipairs(material.Names or {}) do
-                            local wanted = string.lower(tostring(alias))
-                            if wanted ~= "" and (itemName == wanted or itemName:find(wanted, 1, true)) then
+                            local wanted = snowmanNormalizeItemName(alias)
+                            if wanted ~= "" and itemName == wanted then
                                 counts[id] += 1
                                 break
                             end
@@ -954,7 +1054,7 @@ local function snowmanInventoryCounts()
             end
         end
     end
-    return counts
+    return counts, scannedInstances, skippedSeedEntries
 end
 
 local function snowmanBuildReport(doSync)
@@ -985,34 +1085,43 @@ local function snowmanBuildReport(doSync)
     table.insert(report, "")
     table.insert(report, "=== LIVE CONSTRUCTION STATE ===")
     table.insert(report, "Controller loaded: " .. tostring(snowmanController ~= nil))
+    table.insert(report, "Controller module: " .. tostring(snowmanControllerModulePath))
+    table.insert(report, "Controller load detail: " .. tostring(snowmanControllerLoadError))
+    table.insert(report, "Config loaded: " .. tostring(snowmanConfig ~= nil))
+    table.insert(report, "Config module: " .. tostring(snowmanConfigModulePath))
+    table.insert(report, "Config load detail: " .. tostring(snowmanConfigLoadError))
     table.insert(report, "Event state: " .. stateName)
     table.insert(report, "Currently needed: " .. neededText)
     table.insert(report, "Celebrating: " .. tostring(celebrating))
 
     table.insert(report, "")
-    table.insert(report, "=== CONFIGURED RECIPE / INVENTORY ===")
-    local counts = snowmanInventoryCounts()
+    table.insert(report, "=== CONFIGURED RECIPE / CARRIED-ITEM NAME CHECK ===")
+    local counts, scannedInstances, skippedSeedEntries = snowmanInventoryCounts()
     if snowmanConfig and type(snowmanConfig.MATERIALS) == "table" then
         for _, material in ipairs(snowmanConfig.MATERIALS) do
             local id = tostring(material.Id or "Unknown")
             local display = tostring(material.Display or id)
             local required = tonumber(material.Amount) or 0
             table.insert(report, string.format(
-                "%s | required: %d | matching carried tools: %d | kind: %s",
+                "%s | required: %d | exact Backpack/Character name matches: %d | kind: %s",
                 display, required, counts[id] or 0, tostring(material.Kind or "unknown")
             ))
         end
     else
         table.insert(report, "BuildSnowmanConfig unavailable; recipe not read.")
     end
+    table.insert(report, "Backpack/Character instances checked: " .. tostring(scannedInstances))
+    table.insert(report, "Seed-named instances excluded: " .. tostring(skippedSeedEntries))
+    table.insert(report, "WARNING: These are Tool/Instance name checks only, NOT a complete server inventory count.")
 
     table.insert(report, "")
     table.insert(report, "=== SERVER-SAVED CONTRIBUTION DATA ===")
     local progress = snowmanGetDataProgress()
     if type(progress) == "table" then
         table.insert(report, snowmanEncode(progress, 1200))
+        table.insert(report, "DataService status: " .. tostring(snowmanDataError))
     else
-        table.insert(report, "DataService progress unavailable in this client session.")
+        table.insert(report, "DataService progress unavailable: " .. tostring(snowmanDataError))
     end
 
     table.insert(report, "")
@@ -1023,18 +1132,40 @@ local function snowmanBuildReport(doSync)
     if pileFolder then
         for _, child in ipairs(pileFolder:GetChildren()) do
             pileCount += 1
-            if pileCount <= 15 then
+            if pileCount <= 12 then
                 local position = "unknown"
                 pcall(function()
                     local pivot = child:GetPivot()
                     position = string.format("%.1f, %.1f, %.1f", pivot.Position.X, pivot.Position.Y, pivot.Position.Z)
                 end)
-                table.insert(report, "  " .. child.Name .. " [" .. child.ClassName .. "] | position: " .. position)
+                local visibleText = {}
+                local attributeSummary = {}
+                pcall(function()
+                    for key, value in pairs(child:GetAttributes()) do
+                        if #attributeSummary < 5 then
+                            attributeSummary[#attributeSummary + 1] = tostring(key) .. "=" .. tostring(value)
+                        end
+                    end
+                end)
+                pcall(function()
+                    for _, descendant in ipairs(child:GetDescendants()) do
+                        if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+                            local value = tostring(descendant.Text or ""):gsub("%s+", " ")
+                            if value ~= "" and #visibleText < 3 then
+                                visibleText[#visibleText + 1] = value
+                            end
+                        end
+                    end
+                end)
+                table.insert(report, "  " .. child.Name .. " [" .. child.ClassName .. "] | position: " .. position
+                    .. (#visibleText > 0 and (" | UI: " .. table.concat(visibleText, " / ")) or "")
+                    .. (#attributeSummary > 0 and (" | attributes: " .. table.concat(attributeSummary, ", ")) or ""))
             end
         end
     end
-    table.insert(report, "Visible pile count: " .. tostring(pileCount))
+    table.insert(report, "Local pile visual count: " .. tostring(pileCount))
 
+    local serverPileCount = nil
     if doSync then
         local syncRemote = snowmanGetRemote("Sync")
         if syncRemote and syncRemote:IsA("RemoteFunction") and not snowmanSyncBusy then
@@ -1043,11 +1174,23 @@ local function snowmanBuildReport(doSync)
             snowmanSyncBusy = false
             table.insert(report, "")
             table.insert(report, "=== SYNC RESPONSE (READ-ONLY PILE SNAPSHOT) ===")
-            table.insert(report, ok and snowmanEncode(result, 1600) or ("Sync error: " .. tostring(result)))
+            if ok and type(result) == "table" then
+                serverPileCount = #result
+                table.insert(report, "Server pile records: " .. tostring(serverPileCount))
+                table.insert(report, snowmanEncode(result, 1600))
+            else
+                table.insert(report, ok and snowmanEncode(result, 1600) or ("Sync error: " .. tostring(result)))
+            end
         else
             table.insert(report, "")
             table.insert(report, "=== SYNC RESPONSE ===")
             table.insert(report, snowmanSyncBusy and "Sync already running." or "Sync RemoteFunction unavailable.")
+        end
+        if serverPileCount ~= nil then
+            table.insert(report, "Local visuals vs server records: " .. tostring(pileCount) .. " vs " .. tostring(serverPileCount))
+            if pileCount ~= serverPileCount then
+                table.insert(report, "NOTE: Counts differ; client visuals may include a stale/late model, or replication may still be updating.")
+            end
         end
     end
 
@@ -1133,7 +1276,7 @@ local function snowmanManualSubmit(mode, actionButton)
     actionButton.Text = "SUBMIT " .. string.upper(mode)
     snowmanLoadModules()
     if not snowmanController or type(snowmanController.Submit) ~= "function" then
-        snowmanStatus.Text = "SNOWMAN | BuildSnowmanController.Submit unavailable."
+        snowmanStatus.Text = "SNOWMAN | Submit unavailable: " .. tostring(snowmanControllerLoadError)
         return
     end
 
@@ -2285,7 +2428,7 @@ task.spawn(function()
         if candyCaneData.active then
             pcall(refreshCandyCaneLiveWorldSnapshot)
         end
-        task.wait(3)
+        task.wait(5)
     end
 end)
 
@@ -2661,7 +2804,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
 
     -- Low-frequency safety scan recovers missed replication events without
     -- walking every Workspace descendant on every movement loop.
-    if visualsFolder and os.clock() - (candyCaneRuntime.liveScannerLastSafetyScan or 0) >= 3.0 then
+    if visualsFolder and os.clock() - (candyCaneRuntime.liveScannerLastSafetyScan or 0) >= 5.0 then
         candyCaneRuntime.liveScannerLastSafetyScan = os.clock()
         for _, object in ipairs(visualsFolder:GetDescendants()) do
             if object:IsA("Model")
@@ -3132,7 +3275,7 @@ local function moveCandyCaneCharacter(
                                 pcall(function() tweenObject:Cancel() end)
                                 break
                             end
-                            task.wait(0.03)
+                            task.wait(0.08)
                         end
 
                         if tweenObject.PlaybackState == Enum.PlaybackState.Completed
@@ -3206,7 +3349,7 @@ local function moveCandyCaneCharacter(
                                     break
                                 end
                             end
-                            task.wait(0.05)
+                            task.wait(0.10)
                         end
                         if moveConnection then
                             pcall(function() moveConnection:Disconnect() end)
@@ -3251,7 +3394,7 @@ local function moveCandyCaneCharacter(
         if insidePickupRange() then return finish(true, "Gentle direct-walk fallback reached pickup proximity") end
         local switch, switchReason = shouldSwitchTarget()
         if switch then return finish(false, switchReason, true) end
-        task.wait(0.08)
+        task.wait(0.12)
     end
     local remaining = horizontalDistance(root.Position)
     return finish(false, lastReason .. "; remaining " .. string.format("%.1f", remaining) .. " studs")
@@ -3311,7 +3454,7 @@ local function tryCandyCaneGameTeleport(root, targetPosition, generation)
         if (root.Position - targetPosition).Magnitude <= 12 then
             return true, "Game TeleportPlayer reached pickup"
         end
-        task.wait(0.05)
+        task.wait(0.10)
     end
     return false, "Game TeleportPlayer returned but position stayed "
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
@@ -3341,7 +3484,7 @@ local function tryCandyCanePivotTo(character, root, targetPosition, generation)
         if (root.Position - targetPosition).Magnitude <= 12 then
             return true, "Direct PivotTo reached pickup"
         end
-        task.wait(0.05)
+        task.wait(0.10)
     end
     return false, "PivotTo returned but position stayed "
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
