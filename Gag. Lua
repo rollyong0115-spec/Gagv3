@@ -5043,6 +5043,7 @@ section("UTILITY")
 addToggle("jump", "Auto Jump", "Jump every 5 minutes")
 addToggle("antiAFK", "Anti-AFK", "Opt-in idle input protection")
 
+do -- Keep standalone Event Tracker and Script Library locals out of the main Luau register scope.
 -- UNIVERSAL WEEKLY EVENT TRACKER (read-only)
 setPage("Event Tracker")
 section("EVENT SCANNER")
@@ -5612,6 +5613,7 @@ end)
 loadCaptures()
 refreshCaptures()
 hint("Saved locally in Gagv1/script_library.json when executor file APIs are available. Never store passwords, cookies, or account tokens.", 38)
+end -- End standalone UI tools scope.
 
 setPage("Settings")
 section("SETTINGS")
