@@ -5107,7 +5107,8 @@ local eventNameWords = {
     "digging", "lunar", "moonlit", "harvest", "summer", "fallmarket",
     "easter", "safari", "fairy", "zen", "valentine", "newyear",
     "anniversary", "beanstalk", "campfire", "anubis", "halloween",
-    "winter", "spring", "jungle", "team event", "seasonpass"
+    "winter", "spring", "jungle", "team event", "seasonpass",
+    "eventcalendar", "eventshop", "eventquest", "eventmission"
 }
 local missionActionWords = {
     "collect", "harvest", "plant", "deliver", "submit", "hatch",
@@ -5120,7 +5121,16 @@ local missionLabelWords = {"quest", "mission", "objective", "task", "progress", 
 local excludedRootWords = {
     "backpack", "inventory", "activepet", "petui", "trade", "hud",
     "experience", "hotbar", "leaderboard", "settings", "notification",
-    "chat", "giftui", "tutorial", "adminpanel", "gag_christmas_event_hub", "partyinvite", "jeepcontroller", "seasonpassboost"
+    "chat", "giftui", "tutorial", "adminpanel", "gag_christmas_event_hub",
+    "partyinvite", "jeepcontroller", "seasonpassboost"
+}
+-- These are path/container exclusions, not just candidate-name exclusions.
+-- Inventory item icons often contain event words such as "ChristmasIcon";
+-- their ancestors identify them as inventory UI, not event interfaces.
+local excludedEventPathWords = {
+    "backpackgui", "backpack", "inventory", "hotbar",
+    "activepetui", "petloadout", "petinventory", "petui",
+    "tradeui", "tradingui", "leaderboard", "playerlist"
 }
 local function eventLower(value)
     return string.lower(tostring(value or ""))
@@ -5132,9 +5142,25 @@ local function eventHasWord(value, words)
     end
     return false
 end
+local function eventIsInsideExcludedPath(object, playerGui)
+    local node = object
+    while node and node ~= playerGui do
+        if eventHasWord(node.Name, excludedEventPathWords) then
+            return true
+        end
+        node = node.Parent
+    end
+    return false
+end
 local function eventIsEventRoot(object, playerGui)
     if not object or object == playerGui then return false end
-    if not (object:IsA("ScreenGui") or object:IsA("GuiObject")) then return false end
+    if eventIsInsideExcludedPath(object, playerGui) then return false end
+    -- Event screens are container-like interfaces. Ignore decorative leaf
+    -- nodes (icons, decals, labels) even when their names contain event words.
+    if not (object:IsA("ScreenGui") or object:IsA("Frame")
+        or object:IsA("ScrollingFrame") or object:IsA("CanvasGroup")) then
+        return false
+    end
     local name = eventLower(object.Name)
     if eventHasWord(name, excludedRootWords) then return false end
     if name == "events" or name == "event" or name == "eventsfolder" then return false end
@@ -5148,6 +5174,9 @@ local function eventIsEventRoot(object, playerGui)
     local underEvents = false
     local ancestor = object.Parent
     while ancestor and ancestor ~= playerGui do
+        if eventIsInsideExcludedPath(ancestor, playerGui) then
+            return false
+        end
         local ancestorName = eventLower(ancestor.Name)
         if ancestorName == "events" or ancestorName:find("event", 1, true) then
             underEvents = true
