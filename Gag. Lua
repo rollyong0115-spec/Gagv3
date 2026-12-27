@@ -1523,7 +1523,9 @@ local function snowmanToggleAutoShovel()
                         end
                         -- The captured controller debounce is 0.75s; use 0.9s.
                         task.wait(0.68)
-                        if not target.Model.Parent then
+                        -- Sync immediately after a final registered hit; the local
+                        -- visual may linger briefly while its destruction animation plays.
+                        if (afterHP and afterHP <= 0) or not target.Model.Parent then
                             snowmanRefreshServerPiles(true)
                         end
                     end
