@@ -827,6 +827,216 @@ connect(waspWaveStartButton.Activated, function()
         or ("WASP WAVE | Start error: " .. tostring(result))
 end)
 
+do -- Build a Snowman: read-only event monitor until a verified build-action capture exists.
+section("BUILD A SNOWMAN | EVENT MONITOR")
+local snowmanReportBox = hint(
+    "SNOWMAN MONITOR | Not scanned yet. Scan to inspect the event folder, visible UI, and carried items. No requests are sent.",
+    116
+)
+local snowmanLastSignals = {}
+local snowmanObserversStarted = false
+local snowmanLatestReport = "No scan yet."
+
+local function snowmanRecordSignal(message)
+    table.insert(snowmanLastSignals, 1, os.date("%H:%M:%S") .. " | " .. tostring(message))
+    while #snowmanLastSignals > 6 do
+        table.remove(snowmanLastSignals)
+    end
+end
+
+local function snowmanAttachObservers()
+    if snowmanObserversStarted then return end
+    local gameEvents = RS:FindFirstChild("GameEvents")
+    if not gameEvents then return end
+    snowmanObserversStarted = true
+
+    local fireDrop = gameEvents:FindFirstChild("FireDrop")
+    if fireDrop and fireDrop:IsA("RemoteEvent") then
+        connect(fireDrop.OnClientEvent, function(dropInfo)
+            if type(dropInfo) ~= "table" then return end
+            local gearName = tostring(dropInfo.GearName or "")
+            local lowered = string.lower(gearName)
+            if lowered:find("snow", 1, true) or lowered:find("coal", 1, true) then
+                snowmanRecordSignal("FireDrop: " .. gearName
+                    .. " | type: " .. tostring(dropInfo.RewardType or "unknown")
+                    .. " | owner: " .. tostring(dropInfo.Owner or "unknown"))
+            end
+        end)
+    end
+
+    local notification = gameEvents:FindFirstChild("Notification")
+    if notification and notification:IsA("RemoteEvent") then
+        connect(notification.OnClientEvent, function(message)
+            local clean = tostring(message or ""):gsub("<[^>]->", "")
+            local lowered = string.lower(clean)
+            if lowered:find("snowman", 1, true)
+                or lowered:find("snowball", 1, true)
+                or lowered:find("coal", 1, true) then
+                snowmanRecordSignal("Notification: " .. clean)
+            end
+        end)
+    end
+end
+
+local function scanSnowmanEvent()
+    snowmanAttachObservers()
+    local report = {
+        "========== BUILD A SNOWMAN REPORT ==========",
+        "Time: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "Mode: READ-ONLY | No remotes invoked | No items consumed",
+        "",
+        "=== EVENT REPLICATION ===",
+    }
+
+    local gameEvents = RS:FindFirstChild("GameEvents")
+    local eventsRoot = gameEvents and gameEvents:FindFirstChild("Events")
+    local christmasRoot = eventsRoot and eventsRoot:FindFirstChild("Christmas2026Event")
+    local buildFolder = christmasRoot and christmasRoot:FindFirstChild("BuildSnowman")
+
+    if buildFolder then
+        table.insert(report, "BuildSnowman folder: FOUND")
+        table.insert(report, "Path: " .. buildFolder:GetFullName())
+        local children = buildFolder:GetChildren()
+        table.sort(children, function(a, b) return a.Name < b.Name end)
+        if #children == 0 then
+            table.insert(report, "Direct children: none")
+        else
+            table.insert(report, "Direct children: " .. tostring(#children))
+            for _, child in ipairs(children) do
+                table.insert(report, "  " .. child.Name .. " [" .. child.ClassName .. "]")
+                if child.Name == "Clear" and child:IsA("RemoteEvent") then
+                    table.insert(report,
+                        "  NOTE: Clear was seen once in Cobalt with one UUID argument; its purpose is not verified as a build action.")
+                end
+            end
+        end
+    else
+        table.insert(report, "BuildSnowman folder: NOT FOUND")
+        table.insert(report, "Expected: ReplicatedStorage.GameEvents.Events.Christmas2026Event.BuildSnowman")
+    end
+
+    table.insert(report, "")
+    table.insert(report, "=== MATCHING TOOLS IN BACKPACK / CHARACTER ===")
+    local itemMatches = 0
+    local containers = {
+        player:FindFirstChildOfClass("Backpack"),
+        player.Character,
+    }
+    for _, container in ipairs(containers) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                local lowered = string.lower(tostring(item.Name))
+                if lowered:find("snow", 1, true) or lowered:find("coal", 1, true) then
+                    itemMatches += 1
+                    table.insert(report, "  " .. item.Name .. " [" .. item.ClassName
+                        .. "] | container: " .. container.Name)
+                end
+            end
+        end
+    end
+    if itemMatches == 0 then
+        table.insert(report, "No matching direct Tool/Instance names found.")
+        table.insert(report, "Note: Grow a Garden inventory entries may not be Roblox Tools.")
+    end
+
+    table.insert(report, "")
+    table.insert(report, "=== SNOWMAN-RELATED PLAYER UI ===")
+    local uiMatches = 0
+    local uiObjects = playerGui:GetDescendants()
+    for _, object in ipairs(uiObjects) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
+            local visible = true
+            pcall(function() visible = isVisibleInPlayerGui(object) end)
+            local objectName = string.lower(tostring(object.Name or ""))
+            local textValue = tostring(object.Text or "")
+            local loweredText = string.lower(textValue)
+            local nameMatch = objectName:find("snowman", 1, true)
+                or objectName:find("snowball", 1, true)
+            local textMatch = loweredText:find("snowman", 1, true)
+                or loweredText:find("snowball", 1, true)
+                or loweredText:find("coal", 1, true)
+            if visible and (nameMatch or textMatch) then
+                uiMatches += 1
+                local path = ""
+                pcall(function() path = object:GetFullName() end)
+                table.insert(report, "  " .. path .. " | " .. textValue:gsub("%s+", " "):sub(1, 150))
+                if uiMatches >= 25 then
+                    table.insert(report, "  [UI result cap reached]")
+                    break
+                end
+            end
+        end
+    end
+    if uiMatches == 0 then
+        table.insert(report, "No visible snowman/snowball/coal text detected in PlayerGui.")
+    end
+
+    table.insert(report, "")
+    table.insert(report, "=== OBSERVED REWARD SIGNALS SINCE HUB START ===")
+    if #snowmanLastSignals == 0 then
+        table.insert(report, "None observed. Scan does not replay earlier Cobalt events.")
+    else
+        for _, signal in ipairs(snowmanLastSignals) do
+            table.insert(report, "  " .. signal)
+        end
+    end
+
+    table.insert(report, "")
+    table.insert(report, "=== VERIFIED CAPTURE LIMIT ===")
+    table.insert(report, "Cobalt recorded BuildSnowman.Clear with one UUID argument.")
+    table.insert(report, "No snowman Build/Add/Place action or ingredient argument schema was present in that capture.")
+    table.insert(report, "Do not treat the Clear remote as a build command.")
+    table.insert(report, "============================================")
+
+    snowmanLatestReport = table.concat(report, "\\n")
+    snowmanReportBox.Text = snowmanLatestReport
+    log("Build a Snowman read-only scan complete | remotes: "
+        .. tostring(buildFolder and #buildFolder:GetChildren() or 0)
+        .. " | matching tools: " .. tostring(itemMatches)
+        .. " | visible UI matches: " .. tostring(uiMatches))
+end
+
+local snowmanControls = make("Frame", {
+    Size = UDim2.new(1, -5, 0, 31),
+    BackgroundTransparency = 1,
+}, content)
+local snowmanScanButton = button(
+    snowmanControls, "SCAN SNOWMAN EVENT",
+    UDim2.fromOffset(0, 0), UDim2.new(0.58, -3, 1, 0), colors.accent
+)
+local snowmanCopyButton = button(
+    snowmanControls, "COPY REPORT",
+    UDim2.new(0.60, 0, 0, 0), UDim2.new(0.40, -2, 1, 0), colors.tile
+)
+snowmanScanButton.TextSize = 9
+snowmanCopyButton.TextSize = 9
+connect(snowmanScanButton.Activated, function()
+    local ok, err = pcall(scanSnowmanEvent)
+    if not ok then
+        snowmanReportBox.Text = "SNOWMAN SCAN ERROR | " .. tostring(err)
+        log("Build a Snowman scan failed: " .. tostring(err))
+    end
+end)
+connect(snowmanCopyButton.Activated, function()
+    local copied = false
+    for _, name in ipairs({"setclipboard", "toclipboard"}) do
+        local fn = env[name]
+        if type(fn) == "function" then
+            local ok = pcall(fn, snowmanLatestReport)
+            if ok then copied = true break end
+        end
+    end
+    snowmanCopyButton.Text = copied and "COPIED" or "CLIPBOARD UNAVAILABLE"
+    if not copied then
+        snowmanReportBox.Text = snowmanLatestReport
+    end
+end)
+hint(
+    "Build automation is intentionally not enabled yet: the capture has a Clear remote, but no verified Build/Add/Place call or ingredient payload.",
+    42
+)
+end -- End Build a Snowman read-only monitor scope.
+
 section("TINSEL THE ELF")
 addToggle("christmasPlantCollect", "Auto Collect Gift Plants", "Keeps collecting ripe crops after gift submission; pauses when your backpack is full.")
 addToggle("christmasGiftSubmit", "Auto Submit Gifts", "Attempts SubmitAll every 1 minute while enabled.")
