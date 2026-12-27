@@ -827,194 +827,254 @@ connect(waspWaveStartButton.Activated, function()
         or ("WASP WAVE | Start error: " .. tostring(result))
 end)
 
-do -- Build a Snowman: read-only event monitor until a verified build-action capture exists.
-section("BUILD A SNOWMAN | EVENT MONITOR")
+do -- Build a Snowman: monitor + verified manual NPC submission controls.
+section("BUILD A SNOWMAN | EVENT")
+local snowmanController = nil
+local snowmanConfig = nil
+local snowmanBusy = false
+local snowmanSyncBusy = false
+local snowmanArm = nil
+local snowmanArmExpires = 0
+local snowmanLastSignals = {}
+local snowmanPileConnection = nil
+local snowmanResultConnection = nil
+local snowmanLatestReport = "No scan yet."
+
+local snowmanStatus = hint(
+    "SNOWMAN STATUS | Press SCAN to read the live event state, requirements, inventory, and pile data.",
+    46
+)
+snowmanStatus.TextXAlignment = Enum.TextXAlignment.Left
+
 local snowmanReportBox = hint(
-    "SNOWMAN MONITOR | Not scanned yet. Scan to inspect the event folder, visible UI, and carried items. No requests are sent.",
-    184
+    "SNOWMAN REPORT | Not scanned yet. Scanning is read-only. Submission buttons require a separate confirmation.",
+    190
 )
 snowmanReportBox.TextXAlignment = Enum.TextXAlignment.Left
 snowmanReportBox.TextYAlignment = Enum.TextYAlignment.Top
 snowmanReportBox.TextSize = 8
-local snowmanLastSignals = {}
-local snowmanFireDropConnection = nil
-local snowmanNotificationConnection = nil
-local snowmanLatestReport = "No scan yet."
 
-local function snowmanRecordSignal(message)
-    table.insert(snowmanLastSignals, 1, os.date("%H:%M:%S") .. " | " .. tostring(message))
-    while #snowmanLastSignals > 6 do
+local function snowmanEncode(value, limit)
+    local ok, encoded = pcall(function()
+        return HttpService:JSONEncode(value)
+    end)
+    if not ok then
+        return tostring(value)
+    end
+    encoded = tostring(encoded)
+    return #encoded > (limit or 900) and (encoded:sub(1, limit or 900) .. "...[truncated]") or encoded
+end
+
+local function snowmanRecordSignal(kind, value)
+    local line = os.date("%H:%M:%S") .. " | " .. kind .. " | " .. snowmanEncode(value, 360)
+    table.insert(snowmanLastSignals, 1, line)
+    while #snowmanLastSignals > 8 do
         table.remove(snowmanLastSignals)
     end
 end
 
-local function snowmanAttachObservers()
-    local gameEvents = RS:FindFirstChild("GameEvents")
-    if not gameEvents then return end
+local function snowmanLoadModules()
+    local modules = RS:FindFirstChild("Modules")
+    local eventsModule = modules and modules:FindFirstChild("Events")
+    local snowmanModule = eventsModule and eventsModule:FindFirstChild("Christmas2026Event")
+        and eventsModule.Christmas2026Event:FindFirstChild("BuildSnowmanController")
+    local configModule = RS:FindFirstChild("Data")
+        and RS.Data:FindFirstChild("Events")
+        and RS.Data.Events:FindFirstChild("Christmas2026Event")
+        and RS.Data.Events.Christmas2026Event:FindFirstChild("BuildSnowmanConfig")
+    if snowmanModule and not snowmanController then
+        local ok, result = pcall(require, snowmanModule)
+        if ok then snowmanController = result end
+    end
+    if configModule and not snowmanConfig then
+        local ok, result = pcall(require, configModule)
+        if ok then snowmanConfig = result end
+    end
+    return snowmanController ~= nil, snowmanConfig ~= nil
+end
 
-    local fireDrop = gameEvents:FindFirstChild("FireDrop")
-    if not snowmanFireDropConnection and fireDrop and fireDrop:IsA("RemoteEvent") then
-        snowmanFireDropConnection = connect(fireDrop.OnClientEvent, function(dropInfo)
-            if type(dropInfo) ~= "table" then return end
-            local gearName = tostring(dropInfo.GearName or "")
-            local lowered = string.lower(gearName)
-            if lowered:find("snow", 1, true) or lowered:find("coal", 1, true) then
-                snowmanRecordSignal("FireDrop: " .. gearName
-                    .. " | type: " .. tostring(dropInfo.RewardType or "unknown")
-                    .. " | owner: " .. tostring(dropInfo.Owner or "unknown"))
-            end
+local function snowmanGetRemote(name)
+    local gameEvents = RS:FindFirstChild("GameEvents")
+    local eventRoot = gameEvents and gameEvents:FindFirstChild("Events")
+    local christmasRoot = eventRoot and eventRoot:FindFirstChild("Christmas2026Event")
+    local folder = christmasRoot and christmasRoot:FindFirstChild("BuildSnowman")
+    return folder and folder:FindFirstChild(name)
+end
+
+local function snowmanAttachObservers()
+    local pileRemote = snowmanGetRemote("PileSpawned")
+    if not snowmanPileConnection and pileRemote and pileRemote:IsA("RemoteEvent") then
+        snowmanPileConnection = connect(pileRemote.OnClientEvent, function(...)
+            snowmanRecordSignal("PileSpawned", {...})
         end)
     end
-
-    local notification = gameEvents:FindFirstChild("Notification")
-    if not snowmanNotificationConnection and notification and notification:IsA("RemoteEvent") then
-        snowmanNotificationConnection = connect(notification.OnClientEvent, function(message)
-            local clean = tostring(message or ""):gsub("<[^>]->", "")
-            local lowered = string.lower(clean)
-            if lowered:find("snowman", 1, true)
-                or lowered:find("snowball", 1, true)
-                or lowered:find("coal", 1, true) then
-                snowmanRecordSignal("Notification: " .. clean)
-            end
+    local resultRemote = snowmanGetRemote("Result")
+    if not snowmanResultConnection and resultRemote and resultRemote:IsA("RemoteEvent") then
+        snowmanResultConnection = connect(resultRemote.OnClientEvent, function(...)
+            snowmanRecordSignal("Result", {...})
         end)
     end
 end
 
-local function scanSnowmanEvent()
-    snowmanAttachObservers()
-    local report = {
-        "========== BUILD A SNOWMAN REPORT ==========",
-        "Time: " .. os.date("%Y-%m-%d %H:%M:%S"),
-        "Mode: READ-ONLY | No remotes invoked | No items consumed",
-        "",
-        "=== EVENT REPLICATION ===",
-    }
-
-    local gameEvents = RS:FindFirstChild("GameEvents")
-    local eventsRoot = gameEvents and gameEvents:FindFirstChild("Events")
-    local christmasRoot = eventsRoot and eventsRoot:FindFirstChild("Christmas2026Event")
-    local buildFolder = christmasRoot and christmasRoot:FindFirstChild("BuildSnowman")
-
-    if buildFolder then
-        table.insert(report, "BuildSnowman folder: FOUND")
-        table.insert(report, "Path: " .. buildFolder:GetFullName())
-        local children = buildFolder:GetChildren()
-        table.sort(children, function(a, b) return a.Name < b.Name end)
-        if #children == 0 then
-            table.insert(report, "Direct children: none")
-        else
-            table.insert(report, "Direct children: " .. tostring(#children))
-            for _, child in ipairs(children) do
-                table.insert(report, "  " .. child.Name .. " [" .. child.ClassName .. "]")
-                if child.Name == "Clear" and child:IsA("RemoteEvent") then
-                    table.insert(report,
-                        "  NOTE: Clear was seen once in Cobalt with one UUID argument; its purpose is not verified as a build action.")
-                end
-            end
-        end
-        local nestedRemotes = {}
-        for _, descendant in ipairs(buildFolder:GetDescendants()) do
-            if descendant:IsA("RemoteEvent") or descendant:IsA("RemoteFunction") then
-                nestedRemotes[#nestedRemotes + 1] = descendant
-            end
-        end
-        table.sort(nestedRemotes, function(a, b) return a:GetFullName() < b:GetFullName() end)
-        table.insert(report, "Remote descendants: " .. tostring(#nestedRemotes))
-        for _, remote in ipairs(nestedRemotes) do
-            table.insert(report, "  " .. remote:GetFullName() .. " [" .. remote.ClassName .. "]")
-        end
-    else
-        table.insert(report, "BuildSnowman folder: NOT FOUND")
-        table.insert(report, "Expected: ReplicatedStorage.GameEvents.Events.Christmas2026Event.BuildSnowman")
+local function snowmanGetDataProgress()
+    local dataModule = RS:FindFirstChild("Modules")
+        and RS.Modules:FindFirstChild("DataService")
+    if not dataModule then return nil end
+    local ok, service = pcall(require, dataModule)
+    if not ok or type(service) ~= "table" or type(service.GetData) ~= "function" then
+        return nil
     end
+    local dataOk, data = pcall(function() return service:GetData() end)
+    if not dataOk or type(data) ~= "table" then return nil end
+    local christmas = data.Christmas2026Event
+    return type(christmas) == "table" and christmas.BuildSnowman or nil
+end
 
-    table.insert(report, "")
-    table.insert(report, "=== MATCHING TOOLS IN BACKPACK / CHARACTER ===")
-    local itemMatches = 0
-    local containers = {
-        player:FindFirstChildOfClass("Backpack"),
-        player.Character,
-    }
-    for _, container in pairs(containers) do
+local function snowmanInventoryCounts()
+    local counts = {}
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    local containers = {backpack, player.Character}
+    for _, container in ipairs(containers) do
         if container then
             for _, item in ipairs(container:GetChildren()) do
-                local lowered = string.lower(tostring(item.Name))
-                if lowered:find("snow", 1, true) or lowered:find("coal", 1, true) then
-                    itemMatches += 1
-                    table.insert(report, "  " .. item.Name .. " [" .. item.ClassName
-                        .. "] | container: " .. container.Name)
+                local itemName = string.lower(tostring(item.Name or ""))
+                if snowmanConfig and type(snowmanConfig.MATERIALS) == "table" then
+                    for _, material in ipairs(snowmanConfig.MATERIALS) do
+                        local id = tostring(material.Id or "Unknown")
+                        counts[id] = counts[id] or 0
+                        for _, alias in ipairs(material.Names or {}) do
+                            local wanted = string.lower(tostring(alias))
+                            if wanted ~= "" and (itemName == wanted or itemName:find(wanted, 1, true)) then
+                                counts[id] += 1
+                                break
+                            end
+                        end
+                    end
                 end
             end
         end
     end
-    if itemMatches == 0 then
-        table.insert(report, "No matching direct Tool/Instance names found.")
-        table.insert(report, "Note: Grow a Garden inventory entries may not be Roblox Tools.")
+    return counts
+end
+
+local function snowmanBuildReport(doSync)
+    snowmanLoadModules()
+    snowmanAttachObservers()
+    local report = {
+        "========== BUILD A SNOWMAN | GAGV3 ==========",
+        "Time: " .. os.date("%Y-%m-%d %H:%M:%S"),
+        "Scan mode: READ-ONLY. Sync only requests pile-state data; no items are submitted.",
+        "",
+        "=== NPC / WORLD ===",
+    }
+
+    local interaction = workspace:FindFirstChild("Interaction")
+    local npcModel = interaction and interaction:FindFirstChild("BuildSnowmanModel")
+    table.insert(report, "Mr. Flurry model: " .. (npcModel and npcModel:GetFullName() or "NOT FOUND"))
+    local buildModel = npcModel and npcModel:FindFirstChild("SnowmanBuild", true)
+    table.insert(report, "Snowman build model: " .. (buildModel and buildModel:GetFullName() or "not replicated / not found"))
+
+    local stateName = "Unavailable"
+    local neededText = "Unavailable"
+    local celebrating = false
+    if snowmanController then
+        pcall(function() stateName = tostring(snowmanController:GetState()) end)
+        pcall(function() neededText = tostring(snowmanController:DescribeNeeded()) end)
+        pcall(function() celebrating = snowmanController:IsCelebrating() == true end)
+    end
+    table.insert(report, "")
+    table.insert(report, "=== LIVE CONSTRUCTION STATE ===")
+    table.insert(report, "Controller loaded: " .. tostring(snowmanController ~= nil))
+    table.insert(report, "Event state: " .. stateName)
+    table.insert(report, "Currently needed: " .. neededText)
+    table.insert(report, "Celebrating: " .. tostring(celebrating))
+
+    table.insert(report, "")
+    table.insert(report, "=== CONFIGURED RECIPE / INVENTORY ===")
+    local counts = snowmanInventoryCounts()
+    if snowmanConfig and type(snowmanConfig.MATERIALS) == "table" then
+        for _, material in ipairs(snowmanConfig.MATERIALS) do
+            local id = tostring(material.Id or "Unknown")
+            local display = tostring(material.Display or id)
+            local required = tonumber(material.Amount) or 0
+            table.insert(report, string.format(
+                "%s | required: %d | matching carried tools: %d | kind: %s",
+                display, required, counts[id] or 0, tostring(material.Kind or "unknown")
+            ))
+        end
+    else
+        table.insert(report, "BuildSnowmanConfig unavailable; recipe not read.")
     end
 
     table.insert(report, "")
-    table.insert(report, "=== SNOWMAN-RELATED PLAYER UI ===")
-    local uiMatches = 0
-    local function snowmanIsVisible(object)
-        local node = object
-        while node and node ~= playerGui do
-            if node:IsA("GuiObject") and not node.Visible then return false end
-            if node:IsA("ScreenGui") and not node.Enabled then return false end
-            node = node.Parent
-        end
-        return true
+    table.insert(report, "=== SERVER-SAVED CONTRIBUTION DATA ===")
+    local progress = snowmanGetDataProgress()
+    if type(progress) == "table" then
+        table.insert(report, snowmanEncode(progress, 1200))
+    else
+        table.insert(report, "DataService progress unavailable in this client session.")
     end
-    local uiObjects = playerGui:GetDescendants()
-    for _, object in ipairs(uiObjects) do
-        if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-            local visible = snowmanIsVisible(object)
-            local objectName = string.lower(tostring(object.Name or ""))
-            local textValue = tostring(object.Text or "")
-            local loweredText = string.lower(textValue)
-            local nameMatch = objectName:find("snowman", 1, true)
-                or objectName:find("snowball", 1, true)
-            local textMatch = loweredText:find("snowman", 1, true)
-                or loweredText:find("snowball", 1, true)
-                or loweredText:find("coal", 1, true)
-            if visible and (nameMatch or textMatch) then
-                uiMatches += 1
-                local path = ""
-                pcall(function() path = object:GetFullName() end)
-                table.insert(report, "  " .. path .. " | " .. textValue:gsub("%s+", " "):sub(1, 150))
-                if uiMatches >= 25 then
-                    table.insert(report, "  [UI result cap reached]")
-                    break
-                end
+
+    table.insert(report, "")
+    table.insert(report, "=== SNOW PILE STATE ===")
+    local pileFolder = workspace:FindFirstChild("BuildSnowmanPiles")
+    table.insert(report, "Client pile visuals: " .. (pileFolder and pileFolder:GetFullName() or "not found"))
+    local pileCount = 0
+    if pileFolder then
+        for _, child in ipairs(pileFolder:GetChildren()) do
+            pileCount += 1
+            if pileCount <= 15 then
+                local position = "unknown"
+                pcall(function()
+                    local pivot = child:GetPivot()
+                    position = string.format("%.1f, %.1f, %.1f", pivot.Position.X, pivot.Position.Y, pivot.Position.Z)
+                end)
+                table.insert(report, "  " .. child.Name .. " [" .. child.ClassName .. "] | position: " .. position)
             end
         end
     end
-    if uiMatches == 0 then
-        table.insert(report, "No visible snowman/snowball/coal text detected in PlayerGui.")
+    table.insert(report, "Visible pile count: " .. tostring(pileCount))
+
+    if doSync then
+        local syncRemote = snowmanGetRemote("Sync")
+        if syncRemote and syncRemote:IsA("RemoteFunction") and not snowmanSyncBusy then
+            snowmanSyncBusy = true
+            local ok, result = pcall(function() return syncRemote:InvokeServer() end)
+            snowmanSyncBusy = false
+            table.insert(report, "")
+            table.insert(report, "=== SYNC RESPONSE (READ-ONLY PILE SNAPSHOT) ===")
+            table.insert(report, ok and snowmanEncode(result, 1600) or ("Sync error: " .. tostring(result)))
+        else
+            table.insert(report, "")
+            table.insert(report, "=== SYNC RESPONSE ===")
+            table.insert(report, snowmanSyncBusy and "Sync already running." or "Sync RemoteFunction unavailable.")
+        end
     end
 
     table.insert(report, "")
-    table.insert(report, "=== OBSERVED REWARD SIGNALS SINCE FIRST SCAN ===")
+    table.insert(report, "=== RECENT SERVER SIGNALS ===")
     if #snowmanLastSignals == 0 then
-        table.insert(report, "None observed. Scan does not replay earlier Cobalt events.")
+        table.insert(report, "No PileSpawned or Result events observed since the hub started.")
     else
         for _, signal in ipairs(snowmanLastSignals) do
-            table.insert(report, "  " .. signal)
+            table.insert(report, signal)
         end
     end
-
-    table.insert(report, "")
-    table.insert(report, "=== VERIFIED CAPTURE LIMIT ===")
-    table.insert(report, "Cobalt recorded BuildSnowman.Clear with one UUID argument.")
-    table.insert(report, "No snowman Build/Add/Place action or ingredient argument schema was present in that capture.")
-    table.insert(report, "Do not treat the Clear remote as a build command.")
     table.insert(report, "============================================")
+    return table.concat(report, "\n"), stateName, neededText
+end
 
-    snowmanLatestReport = table.concat(report, "\n")
-    snowmanReportBox.Text = snowmanLatestReport
-    log("Build a Snowman read-only scan complete | remotes: "
-        .. tostring(buildFolder and #buildFolder:GetChildren() or 0)
-        .. " | matching tools: " .. tostring(itemMatches)
-        .. " | visible UI matches: " .. tostring(uiMatches))
+local function snowmanScan(doSync)
+    local ok, report, stateName, neededText = pcall(snowmanBuildReport, doSync)
+    if not ok then
+        snowmanStatus.Text = "SNOWMAN STATUS | Scan error: " .. tostring(report)
+        return
+    end
+    snowmanLatestReport = report
+    snowmanReportBox.Text = report
+    snowmanStatus.Text = "SNOWMAN | State: " .. tostring(stateName)
+        .. " | Needed: " .. tostring(neededText)
+    log("BuildSnowman scan complete | state: " .. tostring(stateName))
 end
 
 local snowmanControls = make("Frame", {
@@ -1022,7 +1082,7 @@ local snowmanControls = make("Frame", {
     BackgroundTransparency = 1,
 }, content)
 local snowmanScanButton = button(
-    snowmanControls, "SCAN SNOWMAN EVENT",
+    snowmanControls, "SCAN + SYNC PILES",
     UDim2.fromOffset(0, 0), UDim2.new(0.58, -3, 1, 0), colors.accent
 )
 local snowmanCopyButton = button(
@@ -1032,11 +1092,7 @@ local snowmanCopyButton = button(
 snowmanScanButton.TextSize = 9
 snowmanCopyButton.TextSize = 9
 connect(snowmanScanButton.Activated, function()
-    local ok, err = pcall(scanSnowmanEvent)
-    if not ok then
-        snowmanReportBox.Text = "SNOWMAN SCAN ERROR | " .. tostring(err)
-        log("Build a Snowman scan failed: " .. tostring(err))
-    end
+    snowmanScan(true)
 end)
 connect(snowmanCopyButton.Activated, function()
     local copied = false
@@ -1048,15 +1104,97 @@ connect(snowmanCopyButton.Activated, function()
         end
     end
     snowmanCopyButton.Text = copied and "COPIED" or "CLIPBOARD UNAVAILABLE"
-    if not copied then
-        snowmanReportBox.Text = snowmanLatestReport
-    end
+    if not copied then snowmanReportBox.Text = snowmanLatestReport end
 end)
-hint(
-    "Build automation is intentionally not enabled yet: the capture has a Clear remote, but no verified Build/Add/Place call or ingredient payload.",
-    42
+
+local function snowmanManualSubmit(mode, actionButton)
+    if snowmanBusy then
+        snowmanStatus.Text = "SNOWMAN | A submission is already processing."
+        return
+    end
+    local now = os.clock()
+    if snowmanArm ~= mode or now > snowmanArmExpires then
+        snowmanArm = mode
+        snowmanArmExpires = now + 8
+        actionButton.Text = "CONFIRM " .. string.upper(mode) .. " (8s)"
+        snowmanStatus.Text = "SNOWMAN | Press the same button again within 8 seconds to confirm. This can consume eligible items."
+        task.delay(8, function()
+            if snowmanArm == mode and os.clock() >= snowmanArmExpires then
+                snowmanArm = nil
+                if actionButton and actionButton.Parent then
+                    actionButton.Text = "SUBMIT " .. string.upper(mode)
+                end
+            end
+        end)
+        return
+    end
+
+    snowmanArm = nil
+    actionButton.Text = "SUBMIT " .. string.upper(mode)
+    snowmanLoadModules()
+    if not snowmanController or type(snowmanController.Submit) ~= "function" then
+        snowmanStatus.Text = "SNOWMAN | BuildSnowmanController.Submit unavailable."
+        return
+    end
+
+    local currentState = "Unavailable"
+    pcall(function() currentState = tostring(snowmanController:GetState()) end)
+    if currentState ~= "Live" then
+        snowmanStatus.Text = "SNOWMAN | Cannot submit: event state is " .. currentState
+        return
+    end
+
+    snowmanBusy = true
+    snowmanStatus.Text = "SNOWMAN | Sending one manual " .. mode .. " submission through the game's controller..."
+    local ok, result = pcall(function()
+        return snowmanController:Submit(mode, 6)
+    end)
+    snowmanBusy = false
+
+    if ok and type(result) == "table" then
+        local reason = tostring(result.Reason or "Unknown")
+        snowmanStatus.Text = "SNOWMAN | " .. mode .. " result: " .. reason
+            .. (result.Missing and (" | Missing: " .. tostring(result.Missing)) or "")
+            .. (result.Item and (" | Item: " .. tostring(result.Item)) or "")
+        log("Manual Snowman " .. mode .. " submission returned: " .. reason)
+    elseif ok then
+        snowmanStatus.Text = "SNOWMAN | " .. mode .. " response: " .. tostring(result)
+    else
+        snowmanStatus.Text = "SNOWMAN | " .. mode .. " error: " .. tostring(result)
+    end
+    task.delay(0.25, function()
+        if state.alive then snowmanScan(false) end
+    end)
+end
+
+local snowmanSubmitControls = make("Frame", {
+    Size = UDim2.new(1, -5, 0, 32),
+    BackgroundTransparency = 1,
+}, content)
+local snowmanHeldButton = button(
+    snowmanSubmitControls, "SUBMIT HELD",
+    UDim2.fromOffset(0, 0), UDim2.new(0.5, -3, 1, 0), colors.tile
 )
-end -- End Build a Snowman read-only monitor scope.
+local snowmanAllButton = button(
+    snowmanSubmitControls, "SUBMIT ALL",
+    UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -3, 1, 0), colors.red
+)
+snowmanHeldButton.TextSize = 9
+snowmanAllButton.TextSize = 9
+connect(snowmanHeldButton.Activated, function()
+    snowmanManualSubmit("Held", snowmanHeldButton)
+end)
+connect(snowmanAllButton.Activated, function()
+    snowmanManualSubmit("All", snowmanAllButton)
+end)
+
+hint(
+    "SAFETY | Scan/Sync is read-only. Submit Held and Submit All use the game's BuildSnowmanController and require a two-tap confirmation. Both may consume eligible inventory items. No auto-submit or auto-shovel is enabled.",
+    54
+)
+snowmanAttachObservers()
+end -- End Build a Snowman event module.
+
 
 section("TINSEL THE ELF")
 addToggle("christmasPlantCollect", "Auto Collect Gift Plants", "Keeps collecting ripe crops after gift submission; pauses when your backpack is full.")
