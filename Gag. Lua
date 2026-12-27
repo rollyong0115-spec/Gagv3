@@ -148,14 +148,14 @@ local function fireRemote(path, ...)
 end
 
 local colors = {
-    bg = Color3.fromRGB(24, 10, 15),
-    panel = Color3.fromRGB(49, 22, 31),
-    tile = Color3.fromRGB(65, 27, 38),
-    accent = Color3.fromRGB(190, 76, 94),
-    text = Color3.fromRGB(250, 239, 241),
-    muted = Color3.fromRGB(190, 160, 166),
-    red = Color3.fromRGB(150, 48, 63),
-    green = Color3.fromRGB(112, 220, 160),
+    bg = Color3.fromRGB(9, 10, 13),
+    panel = Color3.fromRGB(17, 18, 22),
+    tile = Color3.fromRGB(25, 26, 31),
+    accent = Color3.fromRGB(133, 107, 255),
+    text = Color3.fromRGB(238, 239, 245),
+    muted = Color3.fromRGB(145, 148, 160),
+    red = Color3.fromRGB(173, 75, 83),
+    green = Color3.fromRGB(130, 190, 139),
 }
 
 local function make(className, properties, parent)
@@ -186,26 +186,26 @@ pcall(function()
     if camera then viewport = camera.ViewportSize end
 end)
 local compactLayout = viewport.X < 900 or viewport.Y < 620
+local sidebarWidth = compactLayout and 126 or 190
 
 local main = make("Frame", {
-    Size = compactLayout and UDim2.new(0.94, 0, 0.86, 0)
-        or UDim2.new(0.78, 0, 0.74, 0),
-    Position = compactLayout and UDim2.new(0.03, 0, 0.07, 0)
-        or UDim2.new(0.11, 0, 0.13, 0),
-    BackgroundColor3 = Color3.fromRGB(28, 13, 19),
-    BackgroundTransparency = 0.12,
+    Size = compactLayout and UDim2.new(0.97, 0, 0.90, 0)
+        or UDim2.new(0.70, 0, 0.90, 0),
+    Position = compactLayout and UDim2.new(0.015, 0, 0.05, 0)
+        or UDim2.new(0.15, 0, 0.05, 0),
+    BackgroundColor3 = colors.bg,
+    BackgroundTransparency = 0.03,
     BorderSizePixel = 0,
     Active = true,
     ClipsDescendants = true,
 }, gui)
-round(main, 12)
-make("UIStroke", {Color = Color3.fromRGB(118, 58, 70), Thickness = 1, Transparency = 0.18}, main)
-make("UISizeConstraint", {MinSize = Vector2.new(280, 320), MaxSize = Vector2.new(920, 760)}, main)
+round(main, 10)
+make("UIStroke", {Color = Color3.fromRGB(48, 49, 59), Thickness = 1, Transparency = 0.12}, main)
+make("UISizeConstraint", {MinSize = Vector2.new(620, 460), MaxSize = Vector2.new(1180, 860)}, main)
 
 local header = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 42),
-    BackgroundColor3 = Color3.fromRGB(39, 17, 24),
-    BackgroundTransparency = 0.12,
+    Size = UDim2.new(1, 0, 0, 50),
+    BackgroundColor3 = Color3.fromRGB(12, 13, 16),
     BorderSizePixel = 0,
     Active = true,
 }, main)
@@ -228,9 +228,9 @@ make("TextLabel", {
 }, header)
 make("TextLabel", {
     Position = UDim2.fromOffset(16, 26),
-    Size = UDim2.new(0, 70, 0, 12),
+    Size = UDim2.new(0, 150, 0, 12),
     BackgroundTransparency = 1,
-    Text = "V1.6",
+    Text = "GAGV3  •  PC + MOBILE",
     TextColor3 = colors.muted,
     Font = Enum.Font.Gotham,
     TextSize = 8,
@@ -285,10 +285,9 @@ round(mini, 26)
 
 -- Continue building the interface without yielding from the top-level chunk.
 local sidebar = make("Frame", {
-    Position = UDim2.fromOffset(0, 42),
-    Size = UDim2.new(0, 112, 1, -68),
-    BackgroundColor3 = Color3.fromRGB(31, 15, 21),
-    BackgroundTransparency = 0.08,
+    Position = UDim2.fromOffset(0, 50),
+    Size = UDim2.new(0, sidebarWidth, 1, -76),
+    BackgroundColor3 = Color3.fromRGB(11, 12, 15),
     BorderSizePixel = 0,
 }, main)
 make("Frame", {
@@ -299,47 +298,72 @@ make("Frame", {
 }, sidebar)
 
 local pageArea = make("Frame", {
-    Position = UDim2.new(0, 120, 0, 50),
-    Size = UDim2.new(1, -128, 1, -82),
+    Position = UDim2.new(0, sidebarWidth + 8, 0, 58),
+    Size = UDim2.new(1, -sidebarWidth - 16, 1, -86),
     BackgroundTransparency = 1,
     ClipsDescendants = true,
 }, main)
 
 local pageFrames = {}
+local pageColumns = {}
 local pageNames = {"Home", "Shops", "Events", "Tools", "Utilities", "Event Tracker", "Script Library", "Settings"}
 for _, pageName in ipairs(pageNames) do
-    local page = make("ScrollingFrame", {
+    local page = make("Frame", {
         Name = pageName .. "Page",
         Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Visible = pageName == "Home",
+    }, pageArea)
+
+    local leftColumn = make("ScrollingFrame", {
+        Name = "LeftColumn",
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.new(0.5, -5, 1, 0),
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
         ScrollBarThickness = 3,
         ScrollBarImageColor3 = colors.accent,
         CanvasSize = UDim2.fromOffset(0, 0),
         AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        Visible = pageName == "Home",
-    }, pageArea)
-    make("UIPadding", {
-        PaddingLeft = UDim.new(0, 5),
-        PaddingRight = UDim.new(0, 5),
-        PaddingTop = UDim.new(0, 4),
-        PaddingBottom = UDim.new(0, 8),
     }, page)
-    make("UIListLayout", {
-        Padding = UDim.new(0, 7),
-        SortOrder = Enum.SortOrder.LayoutOrder,
+    local rightColumn = make("ScrollingFrame", {
+        Name = "RightColumn",
+        Position = UDim2.new(0.5, 5, 0, 0),
+        Size = UDim2.new(0.5, -5, 1, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = colors.accent,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
     }, page)
+
+    for _, column in ipairs({leftColumn, rightColumn}) do
+        make("UIPadding", {
+            PaddingLeft = UDim.new(0, 4),
+            PaddingRight = UDim.new(0, 4),
+            PaddingTop = UDim.new(0, 4),
+            PaddingBottom = UDim.new(0, 8),
+        }, column)
+        make("UIListLayout", {
+            Padding = UDim.new(0, 6),
+            SortOrder = Enum.SortOrder.LayoutOrder,
+        }, column)
+    end
+
     pageFrames[pageName] = page
+    pageColumns[pageName] = {left = leftColumn, right = rightColumn}
 end
-local content = pageFrames.Home
+local content = pageColumns.Home.left
 local function setPage(pageName)
     if not pageFrames[pageName] then return end
     for name, page in pairs(pageFrames) do
         page.Visible = name == pageName
     end
-    content = pageFrames[pageName]
+    content = pageColumns[pageName].left
     if pageName == "Events" then
-        content.CanvasPosition = Vector2.new(0, 0)
+        pageColumns.Events.left.CanvasPosition = Vector2.new(0, 0)
+        pageColumns.Events.right.CanvasPosition = Vector2.new(0, 0)
     end
     searchBox.Text = ""
 end
@@ -365,7 +389,7 @@ local navIcons = {
     Utilities = "⌘", Settings = "⚙", ["Event Tracker"] = "◷", ["Script Library"] = "▤"
 }
 local function addNav(pageName, caption)
-    local nav = button(navList, (navIcons[pageName] or "•") .. "   " .. caption, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 30), Color3.fromRGB(43, 21, 28))
+    local nav = button(navList, (navIcons[pageName] or "•") .. "   " .. caption, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 32), Color3.fromRGB(18, 19, 24))
     nav.TextXAlignment = Enum.TextXAlignment.Left
     nav.TextSize = 9
     navButtons[pageName] = nav
@@ -373,7 +397,7 @@ local function addNav(pageName, caption)
         currentPage = pageName
         setPage(pageName)
         for name, item in pairs(navButtons) do
-            item.BackgroundColor3 = name == pageName and Color3.fromRGB(125, 43, 62) or Color3.fromRGB(43, 21, 28)
+            item.BackgroundColor3 = name == pageName and Color3.fromRGB(42, 39, 59) or Color3.fromRGB(18, 19, 24)
             item.TextColor3 = name == pageName and colors.text or colors.muted
         end
     end)
@@ -390,30 +414,32 @@ for _, entry in ipairs({
 }) do
     addNav(entry[1], entry[2])
 end
-navButtons.Home.BackgroundColor3 = Color3.fromRGB(105, 39, 54)
+navButtons.Home.BackgroundColor3 = Color3.fromRGB(42, 39, 59)
 navButtons.Home.TextColor3 = colors.text
 connect(settingsButton.Activated, function()
     currentPage = "Settings"
     setPage("Settings")
     for name, item in pairs(navButtons) do
-        item.BackgroundColor3 = name == "Settings" and Color3.fromRGB(125, 43, 62) or Color3.fromRGB(43, 21, 28)
+        item.BackgroundColor3 = name == "Settings" and Color3.fromRGB(42, 39, 59) or Color3.fromRGB(18, 19, 24)
         item.TextColor3 = name == "Settings" and colors.text or colors.muted
     end
 end)
 
 connect(searchBox:GetPropertyChangedSignal("Text"), function()
     local query = string.lower(searchBox.Text or "")
-    local page = pageFrames[currentPage]
-    if not page then return end
-    for _, child in ipairs(page:GetChildren()) do
-        if child:IsA("GuiObject") and not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
-            local searchable = string.lower(child.Name)
-            for _, descendant in ipairs(child:GetDescendants()) do
-                if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
-                    searchable ..= " " .. string.lower(descendant.Text or "")
+    local columns = pageColumns[currentPage]
+    if not columns then return end
+    for _, column in ipairs({columns.left, columns.right}) do
+        for _, child in ipairs(column:GetChildren()) do
+            if child:IsA("GuiObject") and not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
+                local searchable = string.lower(child.Name)
+                for _, descendant in ipairs(child:GetDescendants()) do
+                    if descendant:IsA("TextLabel") or descendant:IsA("TextButton") then
+                        searchable ..= " " .. string.lower(descendant.Text or "")
+                    end
                 end
+                child.Visible = query == "" or searchable:find(query, 1, true) ~= nil
             end
-            child.Visible = query == "" or searchable:find(query, 1, true) ~= nil
         end
     end
 end)
@@ -456,7 +482,7 @@ local updateCandyCaneTeleportStatus
 local function addToggle(key, title, description, parent)
     local row = make("Frame", {
         Size = UDim2.new(1, -5, 0, 42),
-        BackgroundColor3 = Color3.fromRGB(43, 19, 28),
+        BackgroundColor3 = Color3.fromRGB(22, 23, 28),
         BorderSizePixel = 0,
     }, parent or content)
     round(row, 10)
@@ -636,6 +662,8 @@ connect(buyAllStockButton.Activated, function()
     log("Buy All Stock queued for Seeds, Gear, and Eggs.")
 end)
 
+content = pageColumns.Shops.right
+section("OTHER SHOP TOOLS")
 local cosmeticsShopPanel = shopCategory("COSMETICS", false)
 hint("Cosmetics category added. Automatic purchasing will be enabled after its shop items and purchase request are confirmed by a live capture.", 42).Parent = cosmeticsShopPanel
 
@@ -660,6 +688,8 @@ addToggle("jinglePeppermint", "Peppermint Fence", "Jingle Bells Shop | 1,000 Jin
 addToggle("jingleChristmasSprinkler", "Christmas Sprinkler", "Jingle Bells Shop | stock-triggered", eventShopPanel)
 
  
+content = pageColumns.Events.right
+
 -- Cobalt-captured event shop requests. These are manual one-press actions:
 -- the capture confirms the exact item/shop argument order, but not each shop's
 -- live UI stock structure or whether the server accepted every purchase.
@@ -825,7 +855,7 @@ connect(elfredCopyReportButton.Activated, function()
         "Auto Submit interval: 5 seconds",
         "Inventory: " .. inventoryText,
         "Elfred scan count: " .. tostring(state.elfredScanCount or 0),
-        "Elfred scan: 0.20s normal / 0.65s during Candy Cane | batch: 30 normal / 15 during chase | gap: 0.08s / 0.18s during chase",
+        "Elfred scan: 1.25s normal / 2.0s during Candy Cane | detached-target scan: 4s | batch: 30 / 12 | request gap: 0.12s / 0.24s",
         "Last collector diagnostic: " .. tostring(state.elfredDiagnostic or "Waiting for first scan"),
         "Last general status: " .. tostring(state.lastLog or "None"),
         "Fruit requests total: " .. tostring(state.fruitRequests or 0),
@@ -2262,7 +2292,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
 
     -- Low-frequency safety scan recovers missed replication events without
     -- walking every Workspace descendant on every movement loop.
-    if visualsFolder and os.clock() - (candyCaneRuntime.liveScannerLastSafetyScan or 0) >= 1.5 then
+    if visualsFolder and os.clock() - (candyCaneRuntime.liveScannerLastSafetyScan or 0) >= 3.0 then
         candyCaneRuntime.liveScannerLastSafetyScan = os.clock()
         for _, object in ipairs(visualsFolder:GetDescendants()) do
             if object:IsA("Model")
@@ -5848,6 +5878,7 @@ end
 -- Plot scanner: discovers plants on the local player's own plot.
 -- Scanning and selection are read-only; collection only starts when its toggle is ON.
 setPage("Tools")
+content = pageColumns.Tools.right
 section("PLANT SCANNER | YOUR TOOLS")
 local selectedPlants = {}
 do -- Scope plant scanner and reclaimer UI implementation locals.
@@ -6842,6 +6873,7 @@ end
 -- Elfred-only collector: restricts requests to known Christmas crop plant models
 -- on the local player's own farm. The Cobalt capture shows up to 30 crop
 -- instances inside one array argument: FireServer({plant1, ..., plant30}).
+do -- Keep Elfred scanner implementation locals isolated from the main chunk.
 local ELFRED_CHRISTMAS_CROP_NAMES = {
     ["Festive Carrot"] = true,
     ["Festive Festive Carrot"] = true,
@@ -6900,28 +6932,31 @@ end
 local elfredFruitAttempts = setmetatable({}, {__mode = "k"})
 local elfredFallbackAttempts = setmetatable({}, {__mode = "k"})
 local elfredPromptAttempts = setmetatable({}, {__mode = "k"})
-local ELFRED_SCAN_INTERVAL = 0.20
-local ELFRED_FRUIT_RETRY_SECONDS = 0.75
-local ELFRED_FALLBACK_RETRY_SECONDS = 0.75
-local ELFRED_PROMPT_RETRY_SECONDS = 0.75
+local ELFRED_SCAN_INTERVAL = 1.25
+local ELFRED_NIL_TARGET_SCAN_INTERVAL = 4.0
+local elfredCachedNilTargets = {}
+local elfredLastNilTargetScanAt = -math.huge
+local ELFRED_FRUIT_RETRY_SECONDS = 0.90
+local ELFRED_FALLBACK_RETRY_SECONDS = 1.25
+local ELFRED_PROMPT_RETRY_SECONDS = 1.25
 local ELFRED_MAX_BATCH_SIZE = 30
-local ELFRED_REQUEST_GAP = 0.08
+local ELFRED_REQUEST_GAP = 0.12
 
 -- Elfred collection does not move the character. When Candy Cane Chase owns
 -- movement, Elfred remains active but yields some scan/batch pressure to it.
 local function getElfredScanInterval()
     return (state.switches.autoCandyCaneChase or state.switches.autoCandyCaneTeleport)
-        and 0.65 or ELFRED_SCAN_INTERVAL
+        and 2.0 or ELFRED_SCAN_INTERVAL
 end
 
 local function getElfredBatchLimit()
     return (state.switches.autoCandyCaneChase or state.switches.autoCandyCaneTeleport)
-        and math.min(ELFRED_MAX_BATCH_SIZE, 15) or ELFRED_MAX_BATCH_SIZE
+        and math.min(ELFRED_MAX_BATCH_SIZE, 12) or ELFRED_MAX_BATCH_SIZE
 end
 
 local function getElfredRequestGap()
     return (state.switches.autoCandyCaneChase or state.switches.autoCandyCaneTeleport)
-        and 0.18 or ELFRED_REQUEST_GAP
+        and 0.24 or ELFRED_REQUEST_GAP
 end
 
 local function getElfredFreshRipeFruits(plant, serverTime, now)
@@ -7045,17 +7080,28 @@ local function collectElfredChristmasCrops(now)
     -- getnilinstances() -> object.Name / DebugId lookup -> FireServer({object}).
     -- The capture does NOT require a Fruits folder, Weight, DoneGrowTime, or
     -- Variant child on this detached target, so do not gate nil targets on them.
-    if type(getnilinstances) == "function" then
+    -- getnilinstances may enumerate a large executor-owned object list.
+    -- Refresh and filter it on a separate timer instead of every farm scan.
+    if type(getnilinstances) == "function"
+        and now - elfredLastNilTargetScanAt >= ELFRED_NIL_TARGET_SCAN_INTERVAL then
+        elfredLastNilTargetScanAt = now
         local ok, objects = pcall(getnilinstances)
         if ok and type(objects) == "table" then
+            local matches = {}
             for _, object in ipairs(objects) do
                 if typeof(object) == "Instance" and isElfredChristmasCrop(object) then
-                    nilMatchCount += 1
-                    local lastAttempt = elfredFallbackAttempts[object] or -math.huge
-                    if now - lastAttempt >= ELFRED_FALLBACK_RETRY_SECONDS then
-                        addCandidate(object, nil, "nil capture")
-                    end
+                    matches[#matches + 1] = object
                 end
+            end
+            elfredCachedNilTargets = matches
+        end
+    end
+    for _, object in ipairs(elfredCachedNilTargets) do
+        if typeof(object) == "Instance" and isElfredChristmasCrop(object) then
+            nilMatchCount += 1
+            local lastAttempt = elfredFallbackAttempts[object] or -math.huge
+            if now - lastAttempt >= ELFRED_FALLBACK_RETRY_SECONDS then
+                addCandidate(object, nil, "nil capture")
             end
         end
     end
@@ -7164,6 +7210,8 @@ task.spawn(function()
         task.wait(getElfredScanInterval())
     end
 end)
+
+end -- End Elfred scanner implementation scope.
 
 local function autoSellChristmasPlants(now)
     if not state.switches.christmasAutoSell then return end
