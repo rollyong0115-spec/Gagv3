@@ -1063,7 +1063,7 @@ local function snowmanBuildReport(doSync)
     local report = {
         "========== BUILD A SNOWMAN | GAGV3 ==========",
         "Time: " .. os.date("%Y-%m-%d %H:%M:%S"),
-        "Scan mode: READ-ONLY. Sync only requests pile-state data; no items are submitted.",
+        "Scan mode: read-only inventory/world scan. Auto Shovel uses normal Tool activation; submission remains through Mr. Flurry dialogue.",
         "",
         "=== NPC / WORLD ===",
     }
@@ -1195,6 +1195,11 @@ local function snowmanBuildReport(doSync)
     end
 
     table.insert(report, "")
+    table.insert(report, "=== SHOVEL / PILE MECHANICS ===")
+    table.insert(report, "Captured game controller selects the nearest active pile within HIT_RANGE (default 14 studs).")
+    table.insert(report, "Each accepted shovel swing removes 1 HP; HIT_DEBOUNCE defaults to 0.75 seconds with 0.15 seconds impact delay.")
+    table.insert(report, "When HP reaches zero, the game's own controller sends the pile ID through Clear.")
+    table.insert(report, "")
     table.insert(report, "=== RECENT SERVER SIGNALS ===")
     if #snowmanLastSignals == 0 then
         table.insert(report, "No PileSpawned or Result events observed since the hub started.")
@@ -1250,90 +1255,292 @@ connect(snowmanCopyButton.Activated, function()
     if not copied then snowmanReportBox.Text = snowmanLatestReport end
 end)
 
-local function snowmanManualSubmit(mode, actionButton)
-    if snowmanBusy then
-        snowmanStatus.Text = "SNOWMAN | A submission is already processing."
-        return
-    end
-    local now = os.clock()
-    if snowmanArm ~= mode or now > snowmanArmExpires then
-        snowmanArm = mode
-        snowmanArmExpires = now + 8
-        actionButton.Text = "CONFIRM " .. string.upper(mode) .. " (8s)"
-        snowmanStatus.Text = "SNOWMAN | Press the same button again within 8 seconds to confirm. This can consume eligible items."
-        task.delay(8, function()
-            if snowmanArm == mode and os.clock() >= snowmanArmExpires then
-                snowmanArm = nil
-                if actionButton and actionButton.Parent then
-                    actionButton.Text = "SUBMIT " .. string.upper(mode)
-                end
-            end
-        end)
-        return
-    end
+-- Snowman Auto Shovel. This uses normal Tool activation; the official
+-- BuildSnowmanController handles hit detection, local HP, and Clear on pile break.
+local snowmanAutoShovelEnabled = false
+local snowmanAutoShovelGeneration = 0
+local snowmanServerPileCache = {}
+local snowmanServerPileCacheAt = 0
+local snowmanServerPileSyncBusy = false
 
-    snowmanArm = nil
-    actionButton.Text = "SUBMIT " .. string.upper(mode)
-    snowmanLoadModules()
-    if not snowmanController or type(snowmanController.Submit) ~= "function" then
-        snowmanStatus.Text = "SNOWMAN | Submit unavailable: " .. tostring(snowmanControllerLoadError)
-        return
-    end
+local snowmanAutoShovelStatus = hint(
+    "AUTO SHOVEL | OFF | Equips your shovel and walks normally to server-confirmed snow piles.",
+    38
+)
+snowmanAutoShovelStatus.TextXAlignment = Enum.TextXAlignment.Left
 
-    local currentState = "Unavailable"
-    pcall(function() currentState = tostring(snowmanController:GetState()) end)
-    if currentState ~= "Live" then
-        snowmanStatus.Text = "SNOWMAN | Cannot submit: event state is " .. currentState
-        return
-    end
-
-    snowmanBusy = true
-    snowmanStatus.Text = "SNOWMAN | Sending one manual " .. mode .. " submission through the game's controller..."
-    local ok, result = pcall(function()
-        return snowmanController:Submit(mode, 6)
-    end)
-    snowmanBusy = false
-
-    if ok and type(result) == "table" then
-        local reason = tostring(result.Reason or "Unknown")
-        snowmanStatus.Text = "SNOWMAN | " .. mode .. " result: " .. reason
-            .. (result.Missing and (" | Missing: " .. tostring(result.Missing)) or "")
-            .. (result.Item and (" | Item: " .. tostring(result.Item)) or "")
-        log("Manual Snowman " .. mode .. " submission returned: " .. reason)
-    elseif ok then
-        snowmanStatus.Text = "SNOWMAN | " .. mode .. " response: " .. tostring(result)
-    else
-        snowmanStatus.Text = "SNOWMAN | " .. mode .. " error: " .. tostring(result)
-    end
-    task.delay(0.25, function()
-        if state.alive then snowmanScan(false) end
-    end)
-end
-
-local snowmanSubmitControls = make("Frame", {
+local snowmanAutoControls = make("Frame", {
     Size = UDim2.new(1, -5, 0, 32),
     BackgroundTransparency = 1,
 }, content)
-local snowmanHeldButton = button(
-    snowmanSubmitControls, "SUBMIT HELD",
-    UDim2.fromOffset(0, 0), UDim2.new(0.5, -3, 1, 0), colors.tile
+local snowmanAutoButton = button(
+    snowmanAutoControls, "START AUTO SHOVEL",
+    UDim2.fromOffset(0, 0), UDim2.new(1, -5, 1, 0), colors.accent
 )
-local snowmanAllButton = button(
-    snowmanSubmitControls, "SUBMIT ALL",
-    UDim2.new(0.5, 3, 0, 0), UDim2.new(0.5, -3, 1, 0), colors.red
-)
-snowmanHeldButton.TextSize = 9
-snowmanAllButton.TextSize = 9
-connect(snowmanHeldButton.Activated, function()
-    snowmanManualSubmit("Held", snowmanHeldButton)
-end)
-connect(snowmanAllButton.Activated, function()
-    snowmanManualSubmit("All", snowmanAllButton)
-end)
+snowmanAutoButton.TextSize = 9
+
+local function snowmanRefreshServerPiles(force)
+    if snowmanServerPileSyncBusy then
+        return false, "pile sync already running"
+    end
+    if not force and os.clock() - snowmanServerPileCacheAt < 8 then
+        return #snowmanServerPileCache > 0, "using recent pile sync"
+    end
+
+    local syncRemote = snowmanGetRemote("Sync")
+    if not syncRemote or not syncRemote:IsA("RemoteFunction") then
+        return false, "Sync RemoteFunction unavailable"
+    end
+
+    snowmanServerPileSyncBusy = true
+    local ok, result = pcall(function() return syncRemote:InvokeServer() end)
+    snowmanServerPileSyncBusy = false
+    snowmanServerPileCacheAt = os.clock()
+    if not ok then return false, "Sync failed: " .. tostring(result) end
+    if type(result) ~= "table" then return false, "Sync did not return a pile list" end
+    snowmanServerPileCache = result
+    return true, "server piles: " .. tostring(#result)
+end
+
+local function snowmanReadPileHP(model)
+    if not model or not model.Parent then return nil, nil end
+    local label = model:FindFirstChild("ProgressionLabel", true)
+    if not label or not (label:IsA("TextLabel") or label:IsA("TextButton")) then return nil, nil end
+    local current, maximum = tostring(label.Text or ""):match("(%d+)%s*/%s*(%d+)")
+    return tonumber(current), tonumber(maximum)
+end
+
+local function snowmanFindPileModel(record, folder)
+    local x, z = tonumber(record.X), tonumber(record.Z)
+    if not x or not z or not folder then return nil end
+    local bestModel, bestGap = nil, 5
+    for _, model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") and model.Parent then
+            local position
+            pcall(function() position = model:GetPivot().Position end)
+            if position then
+                local gap = Vector2.new(position.X - x, position.Z - z).Magnitude
+                if gap < bestGap then
+                    bestGap = gap
+                    bestModel = model
+                end
+            end
+        end
+    end
+    return bestModel
+end
+
+local function snowmanNearestPile(root)
+    local folder = workspace:FindFirstChild("BuildSnowmanPiles")
+    if not folder then return nil, "pile visuals not found" end
+
+    local now = workspace:GetServerTimeNow()
+    local nearest, nearestDistance = nil, math.huge
+    for _, record in ipairs(snowmanServerPileCache) do
+        if type(record) == "table" and type(record.Id) == "string"
+            and (tonumber(record.HP) or 0) > 0
+            and (tonumber(record.ExpiresAt) or 0) > now then
+            local model = snowmanFindPileModel(record, folder)
+            if model then
+                local position
+                pcall(function() position = model:GetPivot().Position end)
+                if position then
+                    local distance = Vector2.new(root.Position.X - position.X, root.Position.Z - position.Z).Magnitude
+                    if distance < nearestDistance then
+                        local hp = snowmanReadPileHP(model)
+                        nearestDistance = distance
+                        nearest = {Id = record.Id, Model = model, Position = position, Distance = distance, HP = hp}
+                    end
+                end
+            end
+        end
+    end
+    return nearest, nearest and nil or "no server-confirmed pile matched a live visual"
+end
+
+local function snowmanFindShovel(character)
+    local name = snowmanConfig and tostring(snowmanConfig.SHOVEL_NAME or "Shovel [Destroy Plants]")
+        or "Shovel [Destroy Plants]"
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    local tool = character and character:FindFirstChild(name)
+    if tool and tool:IsA("Tool") then return tool end
+    tool = backpack and backpack:FindFirstChild(name)
+    if tool and tool:IsA("Tool") then return tool end
+    return nil
+end
+
+local function snowmanStopAutoShovel(reason)
+    snowmanAutoShovelEnabled = false
+    snowmanAutoShovelGeneration += 1
+    snowmanAutoButton.Text = "START AUTO SHOVEL"
+    snowmanAutoButton.BackgroundColor3 = colors.accent
+    local character = player.Character
+    local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+    local root = character and character:FindFirstChild("HumanoidRootPart")
+    if humanoid and root then pcall(function() humanoid:MoveTo(root.Position) end) end
+    snowmanAutoShovelStatus.Text = "AUTO SHOVEL | OFF | " .. tostring(reason or "Stopped")
+end
+
+local function snowmanToggleAutoShovel()
+    if snowmanAutoShovelEnabled then
+        snowmanStopAutoShovel("Stopped by user")
+        return
+    end
+
+    snowmanLoadModules()
+    if not snowmanConfig then
+        snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Config unavailable: " .. tostring(snowmanConfigLoadError)
+        return
+    end
+
+    snowmanAutoShovelEnabled = true
+    snowmanAutoShovelGeneration += 1
+    local generation = snowmanAutoShovelGeneration
+    snowmanAutoButton.Text = "STOP AUTO SHOVEL"
+    snowmanAutoButton.BackgroundColor3 = colors.red
+    snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Syncing active piles..."
+
+    task.spawn(function()
+        local swings = 0
+        local walkFailures = 0
+        local function active()
+            return state.alive and gui.Parent and snowmanAutoShovelEnabled
+                and generation == snowmanAutoShovelGeneration
+        end
+
+        local syncOK, syncMessage = snowmanRefreshServerPiles(true)
+        if not active() then return end
+        if not syncOK then
+            snowmanStopAutoShovel(syncMessage)
+            return
+        end
+
+        while active() do
+            if state.switches.autoCandyCaneChase or state.switches.autoCandyCaneTeleport then
+                snowmanStopAutoShovel("Stopped: another movement mode is active")
+                return
+            end
+
+            local character = player.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if not character or not humanoid or humanoid.Health <= 0 or not root then
+                snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Waiting for character..."
+                task.wait(1)
+            else
+                local shovel = snowmanFindShovel(character)
+                if not shovel then
+                    snowmanStopAutoShovel("Shovel not found in Backpack/Character")
+                    return
+                end
+                if shovel.Parent ~= character then
+                    snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Equipping shovel..."
+                    local ok, err = pcall(function() humanoid:EquipTool(shovel) end)
+                    if not ok then
+                        snowmanStopAutoShovel("Equip failed: " .. tostring(err))
+                        return
+                    end
+                    local deadline = os.clock() + 3
+                    while active() and shovel.Parent ~= character and os.clock() < deadline do
+                        task.wait(0.1)
+                    end
+                    if shovel.Parent ~= character then
+                        snowmanStopAutoShovel("Shovel did not equip")
+                        return
+                    end
+                end
+
+                if #snowmanServerPileCache == 0 or os.clock() - snowmanServerPileCacheAt >= 8 then
+                    local refreshed, message = snowmanRefreshServerPiles(true)
+                    if not refreshed then
+                        snowmanAutoShovelStatus.Text = "AUTO SHOVEL | " .. tostring(message)
+                        task.wait(1)
+                    end
+                end
+
+                if active() then
+                    local target, reason = snowmanNearestPile(root)
+                    if not target then
+                        snowmanAutoShovelStatus.Text = "AUTO SHOVEL | " .. tostring(reason) .. " | retrying"
+                        task.wait(1.5)
+                    elseif target.Distance > 11 then
+                        local away = Vector3.new(root.Position.X - target.Position.X, 0, root.Position.Z - target.Position.Z)
+                        if away.Magnitude < 0.1 then away = Vector3.new(1, 0, 0) end
+                        local destination = Vector3.new(target.Position.X, root.Position.Y, target.Position.Z)
+                            + away.Unit * 7
+                        snowmanAutoShovelStatus.Text = string.format(
+                            "AUTO SHOVEL | Walking | %.1f studs | pile HP %s",
+                            target.Distance, target.HP and tostring(target.HP) or "?"
+                        )
+                        pcall(function() humanoid:MoveTo(destination) end)
+
+                        local walkDeadline = os.clock() + 6
+                        local reached = false
+                        while active() and os.clock() < walkDeadline do
+                            local currentCharacter = player.Character
+                            local currentRoot = currentCharacter and currentCharacter:FindFirstChild("HumanoidRootPart")
+                            if not currentRoot or humanoid.Health <= 0 then break end
+                            local distance = Vector2.new(
+                                currentRoot.Position.X - target.Position.X,
+                                currentRoot.Position.Z - target.Position.Z
+                            ).Magnitude
+                            if distance <= 11 then
+                                reached = true
+                                break
+                            end
+                            task.wait(0.2)
+                        end
+                        if reached then
+                            walkFailures = 0
+                        else
+                            walkFailures += 1
+                            snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Walking blocked or not reached | attempt " .. tostring(walkFailures)
+                            task.wait(0.8)
+                            if walkFailures >= 3 then
+                                snowmanStopAutoShovel("Could not reach a pile after 3 walking attempts")
+                                return
+                            end
+                        end
+                    else
+                        local beforeHP = target.HP
+                        snowmanAutoShovelStatus.Text = "AUTO SHOVEL | In range | HP "
+                            .. tostring(beforeHP or "?") .. " | swings " .. tostring(swings)
+                        local ok, err = pcall(function() shovel:Activate() end)
+                        if not ok then
+                            snowmanStopAutoShovel("Tool activation failed: " .. tostring(err))
+                            return
+                        end
+                        swings += 1
+                        task.wait(0.22)
+                        local afterHP, maxHP = snowmanReadPileHP(target.Model)
+                        if afterHP and beforeHP and afterHP < beforeHP then
+                            snowmanAutoShovelStatus.Text = string.format(
+                                "AUTO SHOVEL | Hit registered | HP %d/%d | swings %d",
+                                afterHP, maxHP or 0, swings
+                            )
+                        else
+                            snowmanAutoShovelStatus.Text = "AUTO SHOVEL | Shovel activated | waiting for pile response"
+                        end
+                        -- The captured controller debounce is 0.75s; use 0.9s.
+                        task.wait(0.68)
+                        if not target.Model.Parent then
+                            snowmanRefreshServerPiles(true)
+                        end
+                    end
+                end
+            end
+        end
+        if snowmanAutoShovelEnabled and generation == snowmanAutoShovelGeneration then
+            snowmanStopAutoShovel("Worker ended")
+        end
+    end)
+end
+
+connect(snowmanAutoButton.Activated, snowmanToggleAutoShovel)
 
 hint(
-    "SAFETY | Scan/Sync is read-only. Submit Held and Submit All use the game's BuildSnowmanController and require a two-tap confirmation. Both may consume eligible inventory items. No auto-submit or auto-shovel is enabled.",
-    54
+    "SUBMIT AT MR. FLURRY | After collecting the required pile rewards, walk to Mr. Flurry and use his in-game dialogue: Submit This (Held) or Submit All. GAGV3 does not send a separate submission request while the game's controller cannot be loaded here.",
+    58
 )
 snowmanAttachObservers()
 end -- End Build a Snowman event module.
