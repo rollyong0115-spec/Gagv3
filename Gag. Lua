@@ -5850,6 +5850,7 @@ end
 setPage("Tools")
 section("PLANT SCANNER | YOUR TOOLS")
 local selectedPlants = {}
+do -- Scope plant scanner and reclaimer UI implementation locals.
 local scannedPlants = {}
 local plantList = nil
 local plantScanStatus = nil
@@ -6166,6 +6167,8 @@ connect(reclaimerConfirmButton.Activated, function()
     end)
 end)
 
+
+end -- End plant scanner and reclaimer UI scope.
 
 addToggle("selectedPlants", "Auto Collect Selected Plants", "Collects ripe fruit only from selected plants; does not uproot crops")
 
