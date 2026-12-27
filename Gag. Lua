@@ -283,9 +283,7 @@ local mini = button(gui, "GAG", UDim2.new(1, -65, 0.65, 0), UDim2.fromOffset(52,
 mini.Visible = false
 round(mini, 26)
 
--- Render the visible shell before constructing the remaining controls/pages.
-task.wait()
-
+-- Continue building the interface without yielding from the top-level chunk.
 local sidebar = make("Frame", {
     Position = UDim2.fromOffset(0, 42),
     Size = UDim2.new(0, 112, 1, -68),
