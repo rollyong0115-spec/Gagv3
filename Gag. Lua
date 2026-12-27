@@ -834,7 +834,8 @@ local snowmanReportBox = hint(
     116
 )
 local snowmanLastSignals = {}
-local snowmanObserversStarted = false
+local snowmanFireDropConnection = nil
+local snowmanNotificationConnection = nil
 local snowmanLatestReport = "No scan yet."
 
 local function snowmanRecordSignal(message)
@@ -845,14 +846,12 @@ local function snowmanRecordSignal(message)
 end
 
 local function snowmanAttachObservers()
-    if snowmanObserversStarted then return end
     local gameEvents = RS:FindFirstChild("GameEvents")
     if not gameEvents then return end
-    snowmanObserversStarted = true
 
     local fireDrop = gameEvents:FindFirstChild("FireDrop")
-    if fireDrop and fireDrop:IsA("RemoteEvent") then
-        connect(fireDrop.OnClientEvent, function(dropInfo)
+    if not snowmanFireDropConnection and fireDrop and fireDrop:IsA("RemoteEvent") then
+        snowmanFireDropConnection = connect(fireDrop.OnClientEvent, function(dropInfo)
             if type(dropInfo) ~= "table" then return end
             local gearName = tostring(dropInfo.GearName or "")
             local lowered = string.lower(gearName)
@@ -865,8 +864,8 @@ local function snowmanAttachObservers()
     end
 
     local notification = gameEvents:FindFirstChild("Notification")
-    if notification and notification:IsA("RemoteEvent") then
-        connect(notification.OnClientEvent, function(message)
+    if not snowmanNotificationConnection and notification and notification:IsA("RemoteEvent") then
+        snowmanNotificationConnection = connect(notification.OnClientEvent, function(message)
             local clean = tostring(message or ""):gsub("<[^>]->", "")
             local lowered = string.lower(clean)
             if lowered:find("snowman", 1, true)
@@ -910,6 +909,17 @@ local function scanSnowmanEvent()
                 end
             end
         end
+        local nestedRemotes = {}
+        for _, descendant in ipairs(buildFolder:GetDescendants()) do
+            if descendant:IsA("RemoteEvent") or descendant:IsA("RemoteFunction") then
+                nestedRemotes[#nestedRemotes + 1] = descendant
+            end
+        end
+        table.sort(nestedRemotes, function(a, b) return a:GetFullName() < b:GetFullName() end)
+        table.insert(report, "Remote descendants: " .. tostring(#nestedRemotes))
+        for _, remote in ipairs(nestedRemotes) do
+            table.insert(report, "  " .. remote:GetFullName() .. " [" .. remote.ClassName .. "]")
+        end
     else
         table.insert(report, "BuildSnowman folder: NOT FOUND")
         table.insert(report, "Expected: ReplicatedStorage.GameEvents.Events.Christmas2026Event.BuildSnowman")
@@ -922,7 +932,7 @@ local function scanSnowmanEvent()
         player:FindFirstChildOfClass("Backpack"),
         player.Character,
     }
-    for _, container in ipairs(containers) do
+    for _, container in pairs(containers) do
         if container then
             for _, item in ipairs(container:GetChildren()) do
                 local lowered = string.lower(tostring(item.Name))
@@ -942,11 +952,19 @@ local function scanSnowmanEvent()
     table.insert(report, "")
     table.insert(report, "=== SNOWMAN-RELATED PLAYER UI ===")
     local uiMatches = 0
+    local function snowmanIsVisible(object)
+        local node = object
+        while node and node ~= playerGui do
+            if node:IsA("GuiObject") and not node.Visible then return false end
+            if node:IsA("ScreenGui") and not node.Enabled then return false end
+            node = node.Parent
+        end
+        return true
+    end
     local uiObjects = playerGui:GetDescendants()
     for _, object in ipairs(uiObjects) do
         if object:IsA("TextLabel") or object:IsA("TextButton") or object:IsA("TextBox") then
-            local visible = true
-            pcall(function() visible = isVisibleInPlayerGui(object) end)
+            local visible = snowmanIsVisible(object)
             local objectName = string.lower(tostring(object.Name or ""))
             local textValue = tostring(object.Text or "")
             local loweredText = string.lower(textValue)
@@ -988,7 +1006,7 @@ local function scanSnowmanEvent()
     table.insert(report, "Do not treat the Clear remote as a build command.")
     table.insert(report, "============================================")
 
-    snowmanLatestReport = table.concat(report, "\\n")
+    snowmanLatestReport = table.concat(report, "\n")
     snowmanReportBox.Text = snowmanLatestReport
     log("Build a Snowman read-only scan complete | remotes: "
         .. tostring(buildFolder and #buildFolder:GetChildren() or 0)
