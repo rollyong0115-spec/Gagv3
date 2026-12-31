@@ -286,7 +286,7 @@ local function button(parent, text, position, size, color)
         BackgroundColor3 = color or colors.tile,
         Text = text,
         TextColor3 = colors.text,
-        Font = Enum.Font.GothamSemibold,
+        Font = Enum.Font.GothamBold,
         TextSize = 9,
         AutoButtonColor = true,
     }, parent)
@@ -476,6 +476,8 @@ local function addNav(pageName, caption)
     nav.TextYAlignment = Enum.TextYAlignment.Top
     nav.TextSize = 18
     nav.BackgroundTransparency = 1
+    local navStroke = nav:FindFirstChildOfClass("UIStroke")
+    if navStroke then navStroke.Transparency = 1 end
 
     make("TextLabel", {
         Position = UDim2.new(0, 1, 1, -14),
@@ -1613,7 +1615,6 @@ local function snowmanAutoSubmitAll(generation)
         return false
     end
 
-    snowmanLastAutoSubmitClearCount = snowmanClearedPilesThisRun
     snowmanAutoSubmitBusy = true
     local character = player.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -1668,6 +1669,7 @@ local function snowmanAutoSubmitAll(generation)
 
     local neededBefore = tostring(needed)
     snowmanAutoShovelStatus.Text = "SNOWMAN LOOP | At Mr. Flurry | Submit All | " .. neededBefore
+    snowmanLastAutoSubmitClearCount = snowmanClearedPilesThisRun
     local callOK, result, extra = pcall(function()
         return snowmanController:Submit("All", 6)
     end)
