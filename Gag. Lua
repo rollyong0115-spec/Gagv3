@@ -347,15 +347,15 @@ local pageSubtitleLabel = make("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, main)
 local pageArea = make("Frame", {
-    Position = UDim2.new(0, sidebarWidth + 8, 0, 98),
-    Size = UDim2.new(1, -sidebarWidth - 16, 1, -126),
+    Position = UDim2.new(0, sidebarWidth + 8, 0, 130),
+    Size = UDim2.new(1, -sidebarWidth - 16, 1, -158),
     BackgroundTransparency = 1,
     ClipsDescendants = true,
 }, main)
 
 local pageFrames = {}
 local pageColumns = {}
-local pageNames = {"Home", "Shops", "Events", "Tools", "Utilities", "Event Tracker", "Script Library", "Settings"}
+local pageNames = {"Home", "Tools", "Inventory", "Shops", "Events", "Utilities", "Event Tracker", "Script Library", "Settings"}
 for _, pageName in ipairs(pageNames) do
     local page = make("Frame", {
         Name = pageName .. "Page",
@@ -410,12 +410,14 @@ local function setPage(pageName)
         page.Visible = name == pageName
     end
     content = pageColumns[pageName].left
-    pageTitleLabel.Text = string.upper(pageName)
+    local pageTitles = {Tools = "FARM", Shops = "SHOP"}
+    pageTitleLabel.Text = pageTitles[pageName] or string.upper(pageName)
     local subtitles = {
         Home = "LIVE STATUS AND QUICK OVERVIEW",
+        Tools = "FARM / PLANT AND FRUIT AUTOMATION",
+        Inventory = "BAG CAPACITY AND COLLECTION STATUS",
         Shops = "STOCK, PURCHASES AND SHOP TOOLS",
         Events = "EVENT AUTOMATION AND EVENT STATUS",
-        Tools = "GARDEN MANAGEMENT TOOLS",
         Utilities = "HELPERS AND QUALITY-OF-LIFE",
         ["Event Tracker"] = "LIVE EVENT DIAGNOSTICS",
         ["Script Library"] = "SAVED SCRIPTS AND UTILITIES",
@@ -447,15 +449,16 @@ make("UIListLayout", {
 local navButtons = {}
 local currentPage = "Home"
 local navIcons = {
-    Home = "⌂", Shops = "▦", Events = "✦", Tools = "⚒",
+    Home = "⌂", Tools = "⚒", Inventory = "▣", Shops = "▦", Events = "✦",
     Utilities = "⌘", Settings = "⚙", ["Event Tracker"] = "◷", ["Script Library"] = "▤"
 }
 local navShortLabels = {
-    Home = "HOME", Shops = "SHOP", Events = "EVENT", Tools = "TOOLS",
-    Utilities = "UTIL", Settings = "SETUP", ["Event Tracker"] = "TRACK",
-    ["Script Library"] = "SCRIPTS",
+    Home = "HOME", Tools = "FARM", Inventory = "BAG", Shops = "SHOP",
+    Events = "EVENT", Utilities = "UTIL", Settings = "SETUP",
+    ["Event Tracker"] = "TRACK", ["Script Library"] = "SCRIPTS",
 }
 local navIndicators = {}
+local categoryTabButtons = {}
 local function updateNavSelection(selectedName)
     for name, item in pairs(navButtons) do
         local selected = name == selectedName
@@ -464,6 +467,16 @@ local function updateNavSelection(selectedName)
         item.TextColor3 = selected and colors.accent or colors.muted
         local indicator = navIndicators[name]
         if indicator then indicator.Visible = selected end
+    end
+    for name, item in pairs(categoryTabButtons) do
+        local selected = name == selectedName
+        item.BackgroundColor3 = selected and colors.navActive or colors.panel
+        item.TextColor3 = selected and colors.accent or colors.muted
+        local stroke = item:FindFirstChildOfClass("UIStroke")
+        if stroke then
+            stroke.Color = selected and colors.accent or colors.line
+            stroke.Transparency = selected and 0.18 or 0.68
+        end
     end
 end
 local function addNav(pageName, caption)
@@ -507,9 +520,10 @@ local function addNav(pageName, caption)
 end
 for _, entry in ipairs({
     {"Home", "  HOME"},
+    {"Tools", "  FARM"},
+    {"Inventory", "  INVENTORY"},
     {"Shops", "  SHOPS"},
     {"Events", "  EVENTS"},
-    {"Tools", "  TOOLS"},
     {"Utilities", "  UTILITIES"},
     {"Settings", "  SETTINGS"},
     {"Event Tracker", "  EVENT TRACKER"},
@@ -517,6 +531,47 @@ for _, entry in ipairs({
 }) do
     addNav(entry[1], entry[2])
 end
+
+-- Fast category tabs mirror the reference hub's horizontal sub-navigation.
+local categoryTabs = make("ScrollingFrame", {
+    Name = "CategoryTabs",
+    Position = UDim2.new(0, sidebarWidth + 8, 0, 98),
+    Size = UDim2.new(1, -sidebarWidth - 16, 0, 25),
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    ScrollBarThickness = 0,
+    ScrollingDirection = Enum.ScrollingDirection.X,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.X,
+}, main)
+make("UIListLayout", {
+    FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0, 5),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, categoryTabs)
+
+for _, entry in ipairs({
+    {"Home", "HOME"},
+    {"Tools", "FARM"},
+    {"Inventory", "INVENTORY"},
+    {"Shops", "SHOP"},
+    {"Events", "EVENTS"},
+    {"Utilities", "UTIL"},
+    {"Event Tracker", "TRACKER"},
+    {"Script Library", "SCRIPTS"},
+    {"Settings", "SETUP"},
+}) do
+    local tab = button(categoryTabs, entry[2], UDim2.fromOffset(0, 0), UDim2.fromOffset(76, 24), colors.panel)
+    tab.Name = entry[1] .. "CategoryTab"
+    tab.TextSize = 8
+    categoryTabButtons[entry[1]] = tab
+    connect(tab.Activated, function()
+        currentPage = entry[1]
+        setPage(entry[1])
+        updateNavSelection(entry[1])
+    end)
+end
+
 updateNavSelection("Home")
 connect(settingsButton.Activated, function()
     currentPage = "Settings"
@@ -732,7 +787,43 @@ setPage("Home")
 section("OVERVIEW")
 local dashboard = hint("Status: Ready\nBag: unknown | Fruit requests: 0", 58)
 local eventStatus = hint("Anubis: Stopped", 38)
-hint("Use the left navigation to open shops, events, garden tools, utilities, and diagnostics.", 54)
+hint("Use the left navigation or category tabs to open Farm, Inventory, Shops, Events, and diagnostics.", 54)
+
+setPage("Inventory")
+section("INVENTORY OVERVIEW")
+local inventoryCapacityStatus = hint("BAG STATUS | Waiting for the live inventory monitor.", 42)
+local inventorySmartStatus = hint("SMART COLLECT | OFF", 38)
+hint("Read-only overview using the existing bag-capacity monitor. This page does not sell, favorite, gift, or trade items.", 48)
+local openFarmToolsButton = button(content, "OPEN FARM TOOLS", UDim2.fromOffset(0, 0), UDim2.new(1, -5, 0, 32), colors.tile)
+openFarmToolsButton.TextSize = 9
+connect(openFarmToolsButton.Activated, function()
+    currentPage = "Tools"
+    setPage("Tools")
+    updateNavSelection("Tools")
+end)
+
+local function updateInventoryOverview()
+    if not inventoryCapacityStatus or not inventoryCapacityStatus.Parent then return end
+    if state.inventoryKnown then
+        local free = math.max(0, state.capacity - state.count)
+        inventoryCapacityStatus.Text = "BAG STATUS | "
+            .. tostring(state.count) .. "/" .. tostring(state.capacity)
+            .. " used | " .. tostring(free) .. " free slots"
+    else
+        inventoryCapacityStatus.Text = "BAG STATUS | Capacity not available yet"
+    end
+
+    local smartText = not state.switches.smart and "OFF"
+        or (state.nearFull and "PAUSED | waiting for 30 free slots" or "ON | collecting allowed")
+    inventorySmartStatus.Text = "SMART COLLECT | " .. smartText
+end
+
+task.spawn(function()
+    while state.alive and inventoryCapacityStatus and inventoryCapacityStatus.Parent do
+        pcall(updateInventoryOverview)
+        task.wait(2)
+    end
+end)
 
 setPage("Shops")
 section("SHOPS")
@@ -789,7 +880,7 @@ local cosmeticsShopPanel = shopCategory("COSMETICS", false)
 hint("Cosmetics category added. Automatic purchasing will be enabled after its shop items and purchase request are confirmed by a live capture.", 42).Parent = cosmeticsShopPanel
 
 setPage("Events")
-section("EVENT SHOPS")
+section("EVENT / SEASONAL SHOP")
 local eventShopPanel = shopCategory("CHRISTMAS", false)
 -- Only the Christmas items selected by the user are exposed for auto-buy.
 addToggle("christmasNutcracker", "Festive Nutcracker Grove", "Christmas Seeds Shop | stock-triggered", eventShopPanel)
@@ -6148,7 +6239,7 @@ task.spawn(function()
 end)
 
 setPage("Tools")
-section("TOOLS & AUTOMATION")
+section("FARM / FRUIT")
 local collectionDiagnostics = hint("COLLECTION DIAGNOSTICS | Waiting for collector checks.", 58)
 local function setCollectionDiagnostics(message)
     if collectionDiagnostics and collectionDiagnostics.Parent then
@@ -6160,7 +6251,7 @@ addToggle("anubis", "Auto Anubis", "Trait-based collection and event submission"
 addToggle("smart", "Smart Collect Pause", "Pause at 10 free slots; resume at 30 free slots")
 
 setPage("Utilities")
-section("UTILITY")
+section("OTHERS / UTILITIES")
 addToggle("jump", "Auto Jump", "Jump every 5 minutes")
 addToggle("antiAFK", "Anti-AFK", "Opt-in idle input protection")
 
@@ -6999,7 +7090,7 @@ end
 -- Scanning and selection are read-only; collection only starts when its toggle is ON.
 setPage("Tools")
 content = pageColumns.Tools.right
-section("PLANT SCANNER | YOUR TOOLS")
+section("FARM / PLANT")
 local selectedPlants = {}
 do -- Scope plant scanner and reclaimer UI implementation locals.
 local scannedPlants = {}
