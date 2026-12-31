@@ -257,21 +257,27 @@ make("TextLabel", {
     TextXAlignment = Enum.TextXAlignment.Left,
 }, header)
 
+local searchWidth = compactLayout and 118 or 210
 local searchBox = make("TextBox", {
-    Position = UDim2.new(1, -220, 0, 8),
-    Size = UDim2.fromOffset(126, 30),
+    Position = UDim2.new(1, -(searchWidth + 105), 0, 10),
+    Size = UDim2.fromOffset(searchWidth, 31),
     BackgroundColor3 = colors.panel,
-    BackgroundTransparency = 0.08,
+    BackgroundTransparency = 0.06,
     BorderSizePixel = 0,
     Text = "",
-    PlaceholderText = "Search this page...",
+    PlaceholderText = "Search tabs & features...",
     PlaceholderColor3 = colors.muted,
     TextColor3 = colors.text,
     Font = Enum.Font.Gotham,
-    TextSize = 10,
+    TextSize = 9,
     ClearTextOnFocus = false,
 }, header)
 round(searchBox, 9)
+make("UIStroke", {Color = colors.line, Thickness = 1, Transparency = 0.65}, searchBox)
+make("UIPadding", {
+    PaddingLeft = UDim.new(0, 10),
+    PaddingRight = UDim.new(0, 8),
+}, searchBox)
 
 local function button(parent, text, position, size, color)
     local b = make("TextButton", {
@@ -314,7 +320,7 @@ local sidebar = make("Frame", {
 make("Frame", {
     Position = UDim2.new(1, -1, 0, 0),
     Size = UDim2.new(0, 1, 1, 0),
-    BackgroundColor3 = Color3.fromRGB(48, 48, 55),
+    BackgroundColor3 = colors.line,
     BorderSizePixel = 0,
 }, sidebar)
 
