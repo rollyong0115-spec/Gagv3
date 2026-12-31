@@ -148,14 +148,17 @@ local function fireRemote(path, ...)
 end
 
 local colors = {
-    bg = Color3.fromRGB(9, 10, 13),
-    panel = Color3.fromRGB(17, 18, 22),
-    tile = Color3.fromRGB(25, 26, 31),
-    accent = Color3.fromRGB(133, 107, 255),
-    text = Color3.fromRGB(238, 239, 245),
-    muted = Color3.fromRGB(145, 148, 160),
-    red = Color3.fromRGB(173, 75, 83),
-    green = Color3.fromRGB(130, 190, 139),
+    bg = Color3.fromRGB(10, 10, 13),
+    panel = Color3.fromRGB(20, 18, 22),
+    tile = Color3.fromRGB(30, 27, 32),
+    accent = Color3.fromRGB(224, 48, 77),
+    text = Color3.fromRGB(241, 238, 241),
+    muted = Color3.fromRGB(151, 145, 153),
+    red = Color3.fromRGB(151, 39, 57),
+    green = Color3.fromRGB(91, 205, 134),
+    line = Color3.fromRGB(77, 48, 58),
+    nav = Color3.fromRGB(16, 15, 19),
+    navActive = Color3.fromRGB(58, 24, 34),
 }
 
 local function make(className, properties, parent)
@@ -185,34 +188,51 @@ pcall(function()
     local camera = workspace.CurrentCamera
     if camera then viewport = camera.ViewportSize end
 end)
-local compactLayout = viewport.X < 900 or viewport.Y < 620
-local sidebarWidth = compactLayout and 126 or 190
+local viewportRatio = viewport.X / math.max(viewport.Y, 1)
+local compactLayout = viewport.X < 900 or viewport.Y < 620 or viewportRatio < 1.25
+local sidebarWidth = compactLayout and 62 or 68
 
 local main = make("Frame", {
-    Size = compactLayout and UDim2.new(0.97, 0, 0.90, 0)
-        or UDim2.new(0.70, 0, 0.90, 0),
-    Position = compactLayout and UDim2.new(0.015, 0, 0.05, 0)
-        or UDim2.new(0.15, 0, 0.05, 0),
+    Size = compactLayout and UDim2.new(0.985, 0, 0.94, 0)
+        or UDim2.new(0.82, 0, 0.83, 0),
+    Position = compactLayout and UDim2.new(0.0075, 0, 0.03, 0)
+        or UDim2.new(0.09, 0, 0.085, 0),
     BackgroundColor3 = colors.bg,
-    BackgroundTransparency = 0.03,
+    BackgroundTransparency = 0.035,
     BorderSizePixel = 0,
     Active = true,
     ClipsDescendants = true,
 }, gui)
-round(main, 10)
-make("UIStroke", {Color = Color3.fromRGB(48, 49, 59), Thickness = 1, Transparency = 0.12}, main)
-make("UISizeConstraint", {MinSize = Vector2.new(620, 460), MaxSize = Vector2.new(1180, 860)}, main)
+round(main, 12)
+make("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(35, 15, 22)),
+        ColorSequenceKeypoint.new(0.48, Color3.fromRGB(18, 16, 20)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(11, 11, 14)),
+    }),
+    Rotation = 8,
+}, main)
+make("UIStroke", {Color = colors.line, Thickness = 1, Transparency = 0.08}, main)
+make("UISizeConstraint", {MinSize = Vector2.new(360, 320), MaxSize = Vector2.new(2100, 1200)}, main)
 
 local header = make("Frame", {
-    Size = UDim2.new(1, 0, 0, 50),
-    BackgroundColor3 = Color3.fromRGB(12, 13, 16),
+    Size = UDim2.new(1, 0, 0, 54),
+    BackgroundColor3 = Color3.fromRGB(24, 13, 18),
     BorderSizePixel = 0,
     Active = true,
 }, main)
+make("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Color3.fromRGB(48, 17, 27)),
+        ColorSequenceKeypoint.new(0.42, Color3.fromRGB(24, 16, 21)),
+        ColorSequenceKeypoint.new(1, Color3.fromRGB(15, 14, 18)),
+    }),
+    Rotation = 0,
+}, header)
 make("Frame", {
     Position = UDim2.new(0, 0, 1, -1),
     Size = UDim2.new(1, 0, 0, 1),
-    BackgroundColor3 = Color3.fromRGB(48, 48, 55),
+    BackgroundColor3 = colors.line,
     BorderSizePixel = 0,
 }, header)
 
@@ -240,7 +260,7 @@ make("TextLabel", {
 local searchBox = make("TextBox", {
     Position = UDim2.new(1, -220, 0, 8),
     Size = UDim2.fromOffset(126, 30),
-    BackgroundColor3 = Color3.fromRGB(54, 26, 34),
+    BackgroundColor3 = colors.panel,
     BackgroundTransparency = 0.08,
     BorderSizePixel = 0,
     Text = "",
@@ -260,11 +280,12 @@ local function button(parent, text, position, size, color)
         BackgroundColor3 = color or colors.tile,
         Text = text,
         TextColor3 = colors.text,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
+        Font = Enum.Font.GothamSemibold,
+        TextSize = 9,
         AutoButtonColor = true,
     }, parent)
-    round(b, 7)
+    round(b, 8)
+    make("UIStroke", {Color = colors.line, Thickness = 1, Transparency = 0.68}, b)
     return b
 end
 
@@ -285,9 +306,9 @@ round(mini, 26)
 
 -- Continue building the interface without yielding from the top-level chunk.
 local sidebar = make("Frame", {
-    Position = UDim2.fromOffset(0, 50),
-    Size = UDim2.new(0, sidebarWidth, 1, -76),
-    BackgroundColor3 = Color3.fromRGB(11, 12, 15),
+    Position = UDim2.fromOffset(0, 54),
+    Size = UDim2.new(0, sidebarWidth, 1, -80),
+    BackgroundColor3 = colors.nav,
     BorderSizePixel = 0,
 }, main)
 make("Frame", {
@@ -297,9 +318,31 @@ make("Frame", {
     BorderSizePixel = 0,
 }, sidebar)
 
+local pageTitleLabel = make("TextLabel", {
+    Name = "PageTitle",
+    Position = UDim2.fromOffset(sidebarWidth + 14, 59),
+    Size = UDim2.new(0, 260, 0, 22),
+    BackgroundTransparency = 1,
+    Text = "HOME",
+    TextColor3 = colors.text,
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, main)
+local pageSubtitleLabel = make("TextLabel", {
+    Name = "PageSubtitle",
+    Position = UDim2.fromOffset(sidebarWidth + 15, 80),
+    Size = UDim2.new(0, 300, 0, 12),
+    BackgroundTransparency = 1,
+    Text = "LIVE STATUS AND QUICK OVERVIEW",
+    TextColor3 = colors.muted,
+    Font = Enum.Font.Gotham,
+    TextSize = 7,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, main)
 local pageArea = make("Frame", {
-    Position = UDim2.new(0, sidebarWidth + 8, 0, 58),
-    Size = UDim2.new(1, -sidebarWidth - 16, 1, -86),
+    Position = UDim2.new(0, sidebarWidth + 8, 0, 98),
+    Size = UDim2.new(1, -sidebarWidth - 16, 1, -126),
     BackgroundTransparency = 1,
     ClipsDescendants = true,
 }, main)
@@ -361,6 +404,18 @@ local function setPage(pageName)
         page.Visible = name == pageName
     end
     content = pageColumns[pageName].left
+    pageTitleLabel.Text = string.upper(pageName)
+    local subtitles = {
+        Home = "LIVE STATUS AND QUICK OVERVIEW",
+        Shops = "STOCK, PURCHASES AND SHOP TOOLS",
+        Events = "EVENT AUTOMATION AND EVENT STATUS",
+        Tools = "GARDEN MANAGEMENT TOOLS",
+        Utilities = "HELPERS AND QUALITY-OF-LIFE",
+        ["Event Tracker"] = "LIVE EVENT DIAGNOSTICS",
+        ["Script Library"] = "SAVED SCRIPTS AND UTILITIES",
+        Settings = "INTERFACE AND RUNTIME SETTINGS",
+    }
+    pageSubtitleLabel.Text = subtitles[pageName] or "GAGV3"
     if pageName == "Events" then
         pageColumns.Events.left.CanvasPosition = Vector2.new(0, 0)
         pageColumns.Events.right.CanvasPosition = Vector2.new(0, 0)
@@ -369,8 +424,8 @@ local function setPage(pageName)
 end
 
 local navList = make("ScrollingFrame", {
-    Position = UDim2.fromOffset(7, 10),
-    Size = UDim2.new(1, -14, 1, -14),
+    Position = UDim2.fromOffset(5, 10),
+    Size = UDim2.new(1, -10, 1, -20),
     BackgroundTransparency = 1,
     BorderSizePixel = 0,
     ScrollBarThickness = 2,
@@ -379,8 +434,9 @@ local navList = make("ScrollingFrame", {
     AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, sidebar)
 make("UIListLayout", {
-    Padding = UDim.new(0, 6),
+    Padding = UDim.new(0, 5),
     SortOrder = Enum.SortOrder.LayoutOrder,
+    HorizontalAlignment = Enum.HorizontalAlignment.Center,
 }, navList)
 local navButtons = {}
 local currentPage = "Home"
@@ -388,18 +444,57 @@ local navIcons = {
     Home = "⌂", Shops = "▦", Events = "✦", Tools = "⚒",
     Utilities = "⌘", Settings = "⚙", ["Event Tracker"] = "◷", ["Script Library"] = "▤"
 }
+local navShortLabels = {
+    Home = "HOME", Shops = "SHOP", Events = "EVENT", Tools = "TOOLS",
+    Utilities = "UTIL", Settings = "SETUP", ["Event Tracker"] = "TRACK",
+    ["Script Library"] = "SCRIPTS",
+}
+local navIndicators = {}
+local function updateNavSelection(selectedName)
+    for name, item in pairs(navButtons) do
+        local selected = name == selectedName
+        item.BackgroundColor3 = selected and colors.navActive or colors.nav
+        item.BackgroundTransparency = selected and 0 or 1
+        item.TextColor3 = selected and colors.accent or colors.muted
+        local indicator = navIndicators[name]
+        if indicator then indicator.Visible = selected end
+    end
+end
 local function addNav(pageName, caption)
-    local nav = button(navList, (navIcons[pageName] or "•") .. "   " .. caption, UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 32), Color3.fromRGB(18, 19, 24))
-    nav.TextXAlignment = Enum.TextXAlignment.Left
-    nav.TextSize = 9
+    local nav = button(
+        navList, navIcons[pageName] or "•",
+        UDim2.fromOffset(0, 0), UDim2.new(1, 0, 0, 47), colors.nav
+    )
+    nav.Name = pageName .. "Nav"
+    nav.TextXAlignment = Enum.TextXAlignment.Center
+    nav.TextYAlignment = Enum.TextYAlignment.Top
+    nav.TextSize = 18
+    nav.BackgroundTransparency = 1
+
+    make("TextLabel", {
+        Position = UDim2.new(0, 1, 1, -14),
+        Size = UDim2.new(1, -2, 0, 10),
+        BackgroundTransparency = 1,
+        Text = navShortLabels[pageName] or string.upper(pageName),
+        TextColor3 = colors.muted,
+        Font = Enum.Font.GothamBold,
+        TextSize = 6,
+    }, nav)
+
+    local indicator = make("Frame", {
+        Position = UDim2.new(0, 0, 0.5, -10),
+        Size = UDim2.fromOffset(3, 20),
+        BackgroundColor3 = colors.accent,
+        BorderSizePixel = 0,
+        Visible = false,
+    }, nav)
+    round(indicator, 2)
     navButtons[pageName] = nav
+    navIndicators[pageName] = indicator
     connect(nav.Activated, function()
         currentPage = pageName
         setPage(pageName)
-        for name, item in pairs(navButtons) do
-            item.BackgroundColor3 = name == pageName and Color3.fromRGB(42, 39, 59) or Color3.fromRGB(18, 19, 24)
-            item.TextColor3 = name == pageName and colors.text or colors.muted
-        end
+        updateNavSelection(pageName)
     end)
 end
 for _, entry in ipairs({
@@ -414,15 +509,11 @@ for _, entry in ipairs({
 }) do
     addNav(entry[1], entry[2])
 end
-navButtons.Home.BackgroundColor3 = Color3.fromRGB(42, 39, 59)
-navButtons.Home.TextColor3 = colors.text
+updateNavSelection("Home")
 connect(settingsButton.Activated, function()
     currentPage = "Settings"
     setPage("Settings")
-    for name, item in pairs(navButtons) do
-        item.BackgroundColor3 = name == "Settings" and Color3.fromRGB(42, 39, 59) or Color3.fromRGB(18, 19, 24)
-        item.TextColor3 = name == "Settings" and colors.text or colors.muted
-    end
+    updateNavSelection("Settings")
 end)
 
 connect(searchBox:GetPropertyChangedSignal("Text"), function()
@@ -445,15 +536,27 @@ connect(searchBox:GetPropertyChangedSignal("Text"), function()
 end)
 
 local function section(title)
-    make("TextLabel", {
-        Size = UDim2.new(1, -5, 0, 20),
+    local heading = make("Frame", {
+        Size = UDim2.new(1, -5, 0, 24),
         BackgroundTransparency = 1,
-        Text = title,
-        TextColor3 = colors.accent,
-        Font = Enum.Font.GothamBold,
-        TextSize = 10,
-        TextXAlignment = Enum.TextXAlignment.Left,
+        BorderSizePixel = 0,
     }, content)
+    make("Frame", {
+        Position = UDim2.fromOffset(0, 6),
+        Size = UDim2.fromOffset(3, 12),
+        BackgroundColor3 = colors.accent,
+        BorderSizePixel = 0,
+    }, heading)
+    make("TextLabel", {
+        Position = UDim2.fromOffset(10, 1),
+        Size = UDim2.new(1, -15, 1, -2),
+        BackgroundTransparency = 1,
+        Text = string.upper(title),
+        TextColor3 = colors.text,
+        Font = Enum.Font.GothamBold,
+        TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, heading)
 end
 
 local function hint(text, height)
@@ -466,8 +569,17 @@ local function hint(text, height)
         TextColor3 = colors.muted,
         Font = Enum.Font.Gotham,
         TextSize = 9,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Center,
     }, content)
-    round(label, 8)
+    round(label, 9)
+    make("UIStroke", {Color = colors.line, Thickness = 1, Transparency = 0.78}, label)
+    make("UIPadding", {
+        PaddingLeft = UDim.new(0, 10),
+        PaddingRight = UDim.new(0, 10),
+        PaddingTop = UDim.new(0, 4),
+        PaddingBottom = UDim.new(0, 4),
+    }, label)
     return label
 end
 
@@ -481,15 +593,16 @@ local updateCandyCaneTeleportStatus
 
 local function addToggle(key, title, description, parent)
     local row = make("Frame", {
-        Size = UDim2.new(1, -5, 0, 42),
-        BackgroundColor3 = Color3.fromRGB(22, 23, 28),
+        Size = UDim2.new(1, -5, 0, 48),
+        BackgroundColor3 = colors.panel,
         BorderSizePixel = 0,
     }, parent or content)
-    round(row, 10)
+    round(row, 9)
+    make("UIStroke", {Color = colors.line, Thickness = 1, Transparency = 0.8}, row)
 
     make("TextLabel", {
-        Position = UDim2.fromOffset(12, 5),
-        Size = UDim2.new(1, -76, 0, 18),
+        Position = UDim2.fromOffset(12, 6),
+        Size = UDim2.new(1, -82, 0, 17),
         BackgroundTransparency = 1,
         Text = title,
         TextColor3 = colors.text,
@@ -499,8 +612,8 @@ local function addToggle(key, title, description, parent)
     }, row)
 
     make("TextLabel", {
-        Position = UDim2.fromOffset(12, 25),
-        Size = UDim2.new(1, -76, 0, 14),
+        Position = UDim2.fromOffset(12, 27),
+        Size = UDim2.new(1, -82, 0, 12),
         BackgroundTransparency = 1,
         Text = description,
         TextColor3 = colors.muted,
@@ -510,7 +623,7 @@ local function addToggle(key, title, description, parent)
     }, row)
 
     state.switches[key] = false
-    local toggleButton = button(row, "OFF", UDim2.new(1, -54, 0, 10), UDim2.fromOffset(46, 25))
+    local toggleButton = button(row, "OFF", UDim2.new(1, -58, 0, 11), UDim2.fromOffset(50, 26))
     state.toggleButtons[key] = toggleButton
     connect(toggleButton.Activated, function()
         state.switches[key] = not state.switches[key]
@@ -865,11 +978,22 @@ local function snowmanEncode(value, limit)
     return #encoded > (limit or 900) and (encoded:sub(1, limit or 900) .. "...[truncated]") or encoded
 end
 
+local snowmanPileTelemetry = nil
 local function snowmanRecordSignal(kind, value)
     local line = os.date("%H:%M:%S") .. " | " .. kind .. " | " .. snowmanEncode(value, 360)
     table.insert(snowmanLastSignals, 1, line)
     while #snowmanLastSignals > 8 do
         table.remove(snowmanLastSignals)
+    end
+    if kind == "PileSpawned" and type(value) == "table" and type(value[1]) == "table" then
+        local record = value[1]
+        local spawnedAt = tonumber(record.SpawnedAt)
+        local expiresAt = tonumber(record.ExpiresAt)
+        snowmanPileTelemetry = {
+            hp = tonumber(record.HP),
+            lifetime = spawnedAt and expiresAt and math.max(0, expiresAt - spawnedAt) or nil,
+            receivedAt = os.date("%Y-%m-%d %H:%M:%S"),
+        }
     end
 end
 
@@ -1199,6 +1323,15 @@ local function snowmanBuildReport(doSync)
     table.insert(report, "Captured game controller selects the nearest active pile within HIT_RANGE (default 14 studs).")
     table.insert(report, "Each accepted shovel swing removes 1 HP; HIT_DEBOUNCE defaults to 0.75 seconds with 0.15 seconds impact delay.")
     table.insert(report, "When HP reaches zero, the game's own controller sends the pile ID through Clear.")
+    if snowmanPileTelemetry then
+        table.insert(report, "Last live PileSpawned sample: HP "
+            .. tostring(snowmanPileTelemetry.hp or "unknown")
+            .. " | advertised lifetime "
+            .. tostring(snowmanPileTelemetry.lifetime and math.floor(snowmanPileTelemetry.lifetime) .. "s" or "unknown")
+            .. " | received " .. tostring(snowmanPileTelemetry.receivedAt))
+    else
+        table.insert(report, "Live PileSpawned telemetry: waiting for the next server spawn event.")
+    end
     table.insert(report, "")
     table.insert(report, "=== RECENT SERVER SIGNALS ===")
     if #snowmanLastSignals == 0 then
