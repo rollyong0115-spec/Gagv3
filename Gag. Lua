@@ -849,7 +849,6 @@ hint("Uses only shards already in your inventory. Equip a Mummified Pet Shard be
 local mummifiedPetButtons = {}
 local mummifiedPetConnections = {}
 local mummifiedDataService = nil
-local mummifiedDataServiceAttempted = false
 local mummifiedSelectedUUID = nil
 local mummifiedSelectedLabel = nil
 local mummifiedSelectedButton = nil
@@ -860,8 +859,7 @@ local function mummifiedGetProfile()
     local dataModule = modules and modules:FindFirstChild("DataService")
     if not dataModule then return nil, "ReplicatedStorage.Modules.DataService not found" end
 
-    if not mummifiedDataService and not mummifiedDataServiceAttempted then
-        mummifiedDataServiceAttempted = true
+    if not mummifiedDataService then
         if not dataModule:IsA("ModuleScript") then return nil, "DataService is not a ModuleScript" end
         local ok, service = pcall(require, dataModule)
         if not ok then return nil, "DataService require failed: " .. tostring(service) end
@@ -883,15 +881,16 @@ local function mummifiedGetShardCount()
     local total = 0
     local equippedTool = nil
     local backpack = player:FindFirstChildOfClass("Backpack")
-    for _, container in ipairs({backpack, player.Character}) do
-        if container then
-            for _, item in ipairs(container:GetChildren()) do
-                local amount = item.Name:match("^Pet Shard x(%d+)%s*%[Mummified%]$")
-                if amount then
-                    total += tonumber(amount) or 0
-                    if container == player.Character and item:FindFirstChild("PetShardToolLocal") then
-                        equippedTool = item
-                    end
+    local containers = {}
+    if backpack then table.insert(containers, backpack) end
+    if player.Character then table.insert(containers, player.Character) end
+    for _, container in ipairs(containers) do
+        for _, item in ipairs(container:GetChildren()) do
+            local amount = item.Name:match("^Pet Shard x(%d+)%s*%[Mummified%]$")
+            if amount then
+                total += tonumber(amount) or 0
+                if container == player.Character and item:FindFirstChild("PetShardToolLocal") then
+                    equippedTool = item
                 end
             end
         end
