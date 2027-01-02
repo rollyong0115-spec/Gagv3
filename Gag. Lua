@@ -825,6 +825,291 @@ task.spawn(function()
     end
 end)
 
+-- Mummified Pet Shards: inventory-backed, one-click manual application.
+-- Captured normal game flow: PetShardService_RE("ApplyShard", petModel).
+content = pageColumns.Inventory.right
+section("PET SHARDS | MUMMIFIED")
+local mummifiedShardStatus = hint("MUMMIFIED SHARD | Press REFRESH to inspect your current shard stack and pet list.", 44)
+local mummifiedSelectionStatus = hint("SELECTED PET | None", 36)
+local mummifiedRefreshButton = button(content, "REFRESH SHARDS + PETS", UDim2.fromOffset(0, 0), UDim2.new(1, -5, 0, 30), colors.tile)
+local mummifiedPetList = make("Frame", {
+    Name = "MummifiedPetList",
+    Size = UDim2.new(1, -5, 0, 0),
+    AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+}, content)
+make("UIListLayout", {
+    Padding = UDim.new(0, 4),
+    SortOrder = Enum.SortOrder.LayoutOrder,
+}, mummifiedPetList)
+local mummifiedApplyButton = button(content, "APPLY MUMMIFIED SHARD ONCE", UDim2.fromOffset(0, 0), UDim2.new(1, -5, 0, 34), colors.accent)
+hint("Uses only shards already in your inventory. Equip a Mummified Pet Shard before applying. One selected pet per click; no auto-use loop.", 52)
+
+local mummifiedPetButtons = {}
+local mummifiedPetConnections = {}
+local mummifiedDataService = nil
+local mummifiedDataServiceAttempted = false
+local mummifiedSelectedUUID = nil
+local mummifiedSelectedLabel = nil
+local mummifiedSelectedButton = nil
+local mummifiedBusy = false
+
+local function mummifiedGetProfile()
+    local modules = RS:FindFirstChild("Modules")
+    local dataModule = modules and modules:FindFirstChild("DataService")
+    if not dataModule then return nil, "ReplicatedStorage.Modules.DataService not found" end
+
+    if not mummifiedDataService and not mummifiedDataServiceAttempted then
+        mummifiedDataServiceAttempted = true
+        if not dataModule:IsA("ModuleScript") then return nil, "DataService is not a ModuleScript" end
+        local ok, service = pcall(require, dataModule)
+        if not ok then return nil, "DataService require failed: " .. tostring(service) end
+        if type(service) ~= "table" or type(service.GetData) ~= "function" then
+            return nil, "DataService.GetData() is unavailable"
+        end
+        mummifiedDataService = service
+    end
+
+    if not mummifiedDataService then return nil, "DataService could not be loaded" end
+    local ok, data = pcall(function() return mummifiedDataService:GetData() end)
+    if not ok or type(data) ~= "table" then
+        return nil, "Player profile is unavailable: " .. tostring(data)
+    end
+    return data
+end
+
+local function mummifiedGetShardCount()
+    local total = 0
+    local equippedTool = nil
+    local backpack = player:FindFirstChildOfClass("Backpack")
+    for _, container in ipairs({backpack, player.Character}) do
+        if container then
+            for _, item in ipairs(container:GetChildren()) do
+                local amount = item.Name:match("^Pet Shard x(%d+)%s*%[Mummified%]$")
+                if amount then
+                    total += tonumber(amount) or 0
+                    if container == player.Character and item:FindFirstChild("PetShardToolLocal") then
+                        equippedTool = item
+                    end
+                end
+            end
+        end
+    end
+    return total, equippedTool
+end
+
+local function mummifiedFindPhysicalPet(uuid)
+    local physicalRoot = workspace:FindFirstChild("PetsPhysical")
+    if not physicalRoot then return nil end
+    -- The normal Cobalt captures show the UUID-named pet directly under one
+    -- owner folder in workspace.PetsPhysical.
+    for _, ownerFolder in ipairs(physicalRoot:GetChildren()) do
+        local petModel = ownerFolder:FindFirstChild(uuid)
+        if petModel then return petModel end
+    end
+    return nil
+end
+
+local function mummifiedClearPetRows()
+    for _, connection in ipairs(mummifiedPetConnections) do
+        pcall(function() connection:Disconnect() end)
+    end
+    table.clear(mummifiedPetConnections)
+    for _, row in ipairs(mummifiedPetButtons) do
+        pcall(function() row:Destroy() end)
+    end
+    table.clear(mummifiedPetButtons)
+    mummifiedSelectedButton = nil
+end
+
+local function mummifiedRefresh()
+    if not mummifiedShardStatus or not mummifiedShardStatus.Parent then return end
+    mummifiedClearPetRows()
+    mummifiedSelectedUUID = nil
+    mummifiedSelectedLabel = nil
+    mummifiedSelectionStatus.Text = "SELECTED PET | None"
+
+    local shardCount, equippedTool = mummifiedGetShardCount()
+    local profile, profileError = mummifiedGetProfile()
+    if not profile then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Stack: " .. tostring(shardCount)
+            .. " | Profile scan unavailable: " .. tostring(profileError)
+        return
+    end
+
+    local petDataRoot = profile.PetsData
+        and profile.PetsData.PetInventory
+        and profile.PetsData.PetInventory.Data
+    if type(petDataRoot) ~= "table" then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Stack: " .. tostring(shardCount)
+            .. " | PetsData.PetInventory.Data not found in profile"
+        return
+    end
+
+    mummifiedShardStatus.Text = "MUMMIFIED SHARD | " .. tostring(shardCount)
+        .. " in Backpack/Character | " .. (equippedTool and "Shard equipped" or "Equip shard to apply")
+
+    local petEntries = {}
+    for key, record in pairs(petDataRoot) do
+        if type(record) == "table" and type(record.PetData) == "table" then
+            local uuid = tostring(record.UUID or key)
+            local petData = record.PetData
+            local mutation = tostring(petData.MutationType or "")
+            local petName = tostring(petData.Name or record.PetType or "Unknown Pet")
+            local petType = tostring(record.PetType or "Unknown")
+            petEntries[#petEntries + 1] = {
+                uuid = uuid,
+                name = petName,
+                petType = petType,
+                mutation = mutation,
+                physical = mutation ~= "MU" and mummifiedFindPhysicalPet(uuid) or nil,
+                alreadyMummified = mutation == "MU",
+                sortKey = string.lower(petName .. " " .. petType),
+            }
+        end
+    end
+    table.sort(petEntries, function(a, b) return a.sortKey < b.sortKey end)
+
+    if #petEntries == 0 then
+        local empty = hint("No pet entries were found in the current profile.", 34)
+        empty.Parent = mummifiedPetList
+        table.insert(mummifiedPetButtons, empty)
+        return
+    end
+
+    for _, pet in ipairs(petEntries) do
+        local statusText = pet.alreadyMummified and "DONE"
+            or (pet.physical and "SELECT" or "NOT ACTIVE")
+        local row = button(
+            mummifiedPetList,
+            statusText .. "  |  " .. pet.name .. " (" .. pet.petType .. ")  |  Mutation: "
+                .. (pet.mutation ~= "" and pet.mutation or "None"),
+            UDim2.fromOffset(0, 0),
+            UDim2.new(1, -5, 0, 32),
+            pet.alreadyMummified and colors.navActive or colors.tile
+        )
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.TextSize = 8
+        table.insert(mummifiedPetButtons, row)
+
+        if not pet.alreadyMummified and pet.physical then
+            local connection = connect(row.Activated, function()
+                if mummifiedSelectedButton and mummifiedSelectedButton.Parent then
+                    mummifiedSelectedButton.BackgroundColor3 = colors.tile
+                end
+                mummifiedSelectedUUID = pet.uuid
+                mummifiedSelectedLabel = pet.name .. " (" .. pet.petType .. ")"
+                mummifiedSelectedButton = row
+                row.BackgroundColor3 = colors.navActive
+                mummifiedSelectionStatus.Text = "SELECTED PET | " .. mummifiedSelectedLabel
+            end)
+            if connection then table.insert(mummifiedPetConnections, connection) end
+        else
+            row.Active = false
+            row.AutoButtonColor = false
+        end
+    end
+end
+
+connect(mummifiedRefreshButton.Activated, mummifiedRefresh)
+connect(mummifiedApplyButton.Activated, function()
+    if not state.alive or mummifiedBusy then return end
+    if not mummifiedSelectedUUID then
+        mummifiedSelectionStatus.Text = "SELECTED PET | Choose an active, non-Mummified pet first."
+        return
+    end
+
+    local shardCount, equippedTool = mummifiedGetShardCount()
+    if shardCount < 1 then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | No Mummified shard stack found in Backpack/Character."
+        return
+    end
+    if not equippedTool then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Equip the Mummified Pet Shard first, then refresh."
+        return
+    end
+
+    local profile, profileError = mummifiedGetProfile()
+    if not profile then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Cannot verify pet profile: " .. tostring(profileError)
+        return
+    end
+    local petDataRoot = profile.PetsData
+        and profile.PetsData.PetInventory
+        and profile.PetsData.PetInventory.Data
+    local record = type(petDataRoot) == "table" and petDataRoot[mummifiedSelectedUUID] or nil
+    if type(record) ~= "table" then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Selected pet is no longer in the profile. Refresh."
+        return
+    end
+    if tostring((record.PetData or {}).MutationType or "") == "MU" then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | This pet is already Mummified."
+        mummifiedRefresh()
+        return
+    end
+
+    local targetPet = mummifiedFindPhysicalPet(mummifiedSelectedUUID)
+    if not targetPet then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Selected pet is no longer physically active. Refresh."
+        return
+    end
+    local gameEvents = RS:FindFirstChild("GameEvents")
+    local shardRemote = gameEvents and gameEvents:FindFirstChild("PetShardService_RE")
+    if not shardRemote or not shardRemote:IsA("RemoteEvent") then
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | PetShardService_RE is not available."
+        return
+    end
+
+    local appliedUUID = mummifiedSelectedUUID
+    local appliedLabel = mummifiedSelectedLabel or "selected pet"
+    local usesBefore = shardCount
+    mummifiedBusy = true
+    mummifiedApplyButton.Text = "VERIFYING REQUEST..."
+    mummifiedShardStatus.Text = "MUMMIFIED SHARD | Sending one request for " .. appliedLabel .. "..."
+    local sent, sendError = pcall(function()
+        shardRemote:FireServer("ApplyShard", targetPet)
+    end)
+    if not sent then
+        mummifiedBusy = false
+        mummifiedApplyButton.Text = "APPLY MUMMIFIED SHARD ONCE"
+        mummifiedShardStatus.Text = "MUMMIFIED SHARD | Local request error: " .. tostring(sendError)
+        return
+    end
+
+    mummifiedSelectedUUID = nil
+    mummifiedSelectedLabel = nil
+    mummifiedSelectionStatus.Text = "SELECTED PET | Waiting for profile confirmation"
+    mummifiedShardStatus.Text = "MUMMIFIED SHARD | One request sent. Waiting for replicated profile update."
+    task.delay(1.5, function()
+        if not state.alive or not mummifiedShardStatus or not mummifiedShardStatus.Parent then return end
+        local latestProfile = mummifiedGetProfile()
+        local latestPetData = latestProfile
+            and latestProfile.PetsData
+            and latestProfile.PetsData.PetInventory
+            and latestProfile.PetsData.PetInventory.Data
+        local latestRecord = type(latestPetData) == "table" and latestPetData[appliedUUID] or nil
+        local latestMutation = type(latestRecord) == "table"
+            and latestRecord.PetData
+            and tostring(latestRecord.PetData.MutationType or "")
+            or ""
+        local remainingShards = mummifiedGetShardCount()
+        mummifiedRefresh()
+        if latestMutation == "MU" then
+            mummifiedShardStatus.Text = "MUMMIFIED SHARD | CONFIRMED on " .. appliedLabel
+                .. " | remaining stack: " .. tostring(remainingShards)
+        else
+            mummifiedShardStatus.Text = "MUMMIFIED SHARD | Request sent for " .. appliedLabel
+                .. ", but the profile has not confirmed MU yet. Check shard count (before: "
+                .. tostring(usesBefore) .. ", now: " .. tostring(remainingShards) .. ") and refresh again."
+        end
+        mummifiedBusy = false
+        mummifiedApplyButton.Text = "APPLY MUMMIFIED SHARD ONCE"
+    end)
+end)
+
+content = pageColumns.Inventory.left
+
 setPage("Shops")
 section("SHOPS")
 -- Unified shop menu: one expandable category per shop type.
